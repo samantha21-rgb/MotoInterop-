@@ -1,0 +1,41 @@
+from django.urls import path,include
+from rest_framework.routers import DefaultRouter
+from rest_framework_simplejwt.views import TokenObtainPairView,TokenRefreshView
+from .views import *
+from .views_extra import ProtocolSimulationView,ComplianceEvidenceView,CatalogueSchemaView
+from .views import WorkspaceMembersView
+from .views_mobility import (MobilityOverviewView, StationListCreateView, DriverProfileView, BookingListCreateView, BookingActionView, DriverLocationView, BookingLocationView, OTPRequestView, OTPVerifyView, SupportTicketView, NotificationListView, WalletView, MpesaSTKPushView, MpesaCallbackView, MarketplaceView, FinanceOffersView, FinanceApplicationsView, BatteryPassportView, ServiceRecordsView, NotificationPreferencesView, MobilityAdminOverviewView, MobilityAdminReviewView)
+
+router=DefaultRouter()
+router.register("profiles",ProfileViewSet,basename="profiles")
+router.register("analyses",AnalysisViewSet,basename="analyses")
+router.register("contracts",ContractViewSet,basename="contracts")
+urlpatterns=[
+ path("mobility/overview/",MobilityOverviewView.as_view()),
+ path("mobility/stations/",StationListCreateView.as_view()),
+ path("mobility/driver-profile/",DriverProfileView.as_view()),
+ path("mobility/bookings/",BookingListCreateView.as_view()),
+ path("mobility/bookings/<int:booking_id>/<str:action>/",BookingActionView.as_view()),
+ path("mobility/bookings/<int:booking_id>/location/",BookingLocationView.as_view()),
+ path("mobility/bookings/<int:booking_id>/location-ping/",DriverLocationView.as_view()),
+ path("mobility/otp/request/",OTPRequestView.as_view()),
+ path("mobility/otp/verify/",OTPVerifyView.as_view()),
+ path("mobility/support/",SupportTicketView.as_view()),
+ path("mobility/notifications/",NotificationListView.as_view()),
+ path("mobility/notifications/preferences/",NotificationPreferencesView.as_view()),
+ path("mobility/admin/overview/",MobilityAdminOverviewView.as_view()),
+ path("mobility/admin/review/<str:kind>/<int:object_id>/",MobilityAdminReviewView.as_view()),
+ path("mobility/wallet/",WalletView.as_view()),
+ path("mobility/payments/mpesa/stk/",MpesaSTKPushView.as_view()),
+ path("mobility/payments/mpesa/callback/",MpesaCallbackView.as_view()),
+ path("mobility/marketplace/",MarketplaceView.as_view()),
+ path("mobility/finance/offers/",FinanceOffersView.as_view()),
+ path("mobility/finance/applications/",FinanceApplicationsView.as_view()),
+ path("mobility/battery-passports/",BatteryPassportView.as_view()),
+ path("mobility/service-records/",ServiceRecordsView.as_view()),
+ path("auth/register/",RegisterView.as_view()),path("auth/token/",TokenObtainPairView.as_view()),
+ path("auth/token/refresh/",TokenRefreshView.as_view()),path("auth/me/",MeView.as_view()),
+ path("workspaces/",WorkspaceView.as_view()),path("workspaces/<int:workspace_id>/members/",WorkspaceMembersView.as_view()),path("dashboard/",DashboardView.as_view()),
+ path("datasets/import/",DatasetUploadView.as_view()),path("simulations/",ProtocolSimulationView.as_view()),
+ path("compliance/evidence/",ComplianceEvidenceView.as_view()),path("catalogue/schema/",CatalogueSchemaView.as_view()),path("",include(router.urls)),
+]

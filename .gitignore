@@ -1,0 +1,49 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+backend/db.sqlite3
+backend/.env
+frontend/node_modules/
+frontend/dist/
+.env
+.DS_Store
+data/raw/*
+!data/raw/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+
+backend/media/
+backend/db.sqlite3
+backend/staticfiles/
+frontend/node_modules/
+frontend/dist/
+
+# Python virtual environments and caches
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+
+# Local databases and backups
+*.sqlite3
+*.sqlite3-*
+*.bak
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Frontend dependencies and build output
+node_modules/
+dist/
+
+# Generated media and static files
+backend/media/
+backend/staticfiles/
+
+# Local backup copies
+*.backup
+* backup.*

@@ -1,0 +1,3 @@
+from django.contrib import admin
+from .models import *
+admin.site.register([Workspace,Membership,TechnicalProfile,AnalysisRun,InterfaceContract,InterfaceContractRevision,DatasetImport,ProtocolSimulation,ComplianceEvidence,ProfileEvidence,UserAccount,MobilityStation,DriverProfile,MobilityBooking,DriverLocationPing,OTPChallenge,NotificationMessage,SupportTicket,WalletTransaction,MpesaPayment,MarketplaceListing,FinanceOffer,FinanceApplication,BatteryPassport,ServiceRecord])

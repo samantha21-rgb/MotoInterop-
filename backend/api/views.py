@@ -1,0 +1,1280 @@
+
+import csv
+import hashlib
+import io
+
+from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
+from django.db.models import Count, Q
+from django.utils import timezone
+
+from rest_framework import generics, status, viewsets, serializers
+from rest_framework.decorators import action
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.throttling import ScopedRateThrottle
+from rest_framework.response import Response
+from rest_framework.views import APIView
+from rest_framework.exceptions import PermissionDenied
+
+from .models import (
+    Workspace,
+    Membership,
+    TechnicalProfile,
+    AnalysisRun,
+    InterfaceContract,
+    InterfaceContractRevision,
+    DatasetImport,
+    ProtocolSimulation,
+    ComplianceEvidence,
+    ProfileEvidence,
+    UserAccount,
+)
+
+from .serializers import (
+    UserSerializer,
+    WorkspaceSerializer,
+    ProfileSerializer,
+    ProfileEvidenceSerializer,
+    AnalysisSerializer,
+    ContractSerializer,
+    RevisionSerializer,
+    DatasetSerializer,
+)
+
+from .compatibility import run_compatibility
+
+
+User = get_user_model()
+
+MAX_DATASET_SIZE = 20 * 1024 * 1024
+MAX_DATASET_ROWS = 500_000
+MAX_DATASET_COLUMNS = 250
+
+
+# ============================================================
+# SHARED ACCESS AND VALIDATION HELPERS
+# ============================================================
+
+def accessible(user):
+    """Return workspaces the authenticated user may access."""
+    return (
+        Workspace.objects.filter(owner=user)
+        | Workspace.objects.filter(memberships__user=user)
+    ).distinct()
+
+
+def workspace_role(workspace, user):
+    if workspace.owner_id == user.id:
+        return "OWNER"
+
+    membership = Membership.objects.filter(
+        workspace=workspace,
+        user=user,
+    ).only("role").first()
+
+    return membership.role if membership else None
+
+
+def can_write_workspace(workspace, user):
+    return workspace_role(workspace, user) in ("OWNER", "ENGINEER")
+
+
+def can_review_workspace(workspace, user):
+    return workspace_role(workspace, user) == "OWNER"
+
+
+def parse_positive_id(value, field_name):
+    if isinstance(value, bool):
+        raise serializers.ValidationError({
+            field_name: "A positive integer is required."
+        })
+
+    try:
+        identifier = int(value)
+    except (TypeError, ValueError):
+        raise serializers.ValidationError({
+            field_name: "A positive integer is required."
+        })
+
+    if identifier <= 0:
+        raise serializers.ValidationError({
+            field_name: "A positive integer is required."
+        })
+
+    return identifier
+
+
+def accessible_workspace_or_404(user, workspace_id):
+    try:
+        clean_id = parse_positive_id(workspace_id, "workspace")
+    except serializers.ValidationError:
+        return None
+
+    return accessible(user).filter(pk=clean_id).first()
+
+
+# ============================================================
+# REGISTRATION AND USER PROFILE
+# ============================================================
+
+class RegisterView(APIView):
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "register"
+
+    def post(self, request):
+        username = request.data.get("username", "")
+        password = request.data.get("password", "")
+        email = request.data.get("email", "")
+
+        if not isinstance(username, str) or not isinstance(password, str):
+            return Response(
+                {"detail": "Invalid registration details."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        username = username.strip()
+
+        if len(username) < 3:
+            return Response(
+                {"detail": "Username must contain at least 3 characters."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if len(username) > 150:
+            return Response(
+                {"detail": "Username is too long."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if len(password) < 8:
+            return Response(
+                {"detail": "Password must contain at least 8 characters."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if User.objects.filter(username__iexact=username).exists():
+            return Response(
+                {"detail": "Username already exists."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        user_candidate = User(username=username, email=email)
+
+        try:
+            validate_password(password, user=user_candidate)
+        except DjangoValidationError as exc:
+            return Response(
+                {"password": list(exc.messages)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            with transaction.atomic():
+                user = User.objects.create_user(
+                    username=username,
+                    password=password,
+                    email=email,
+                    first_name=str(request.data.get("first_name",""))[:150],
+                    last_name=str(request.data.get("last_name",""))[:150],
+                )
+
+                workspace = Workspace.objects.create(
+                    name=f"{username}'s workspace",
+                    owner=user,
+                )
+                requested_role = str(request.data.get("role", "ENGINEER")).upper()
+                allowed_roles = {choice[0] for choice in UserAccount.ROLE_CHOICES if choice[0] not in {"PLATFORM_ADMIN"}}
+                account_role = requested_role if requested_role in allowed_roles else "ENGINEER"
+                UserAccount.objects.create(
+                    user=user,
+                    role=account_role,
+                    account_type="ORGANISATION" if str(request.data.get("account_type","")).upper() in {"ORGANISATION","ORGANIZATION"} else "INDIVIDUAL",
+                    phone_number=str(request.data.get("phone_number",""))[:24],
+                    organisation_name=str(request.data.get("organisation_name",""))[:180],
+                    stakeholder_categories=request.data.get("stakeholder_categories",[]) if isinstance(request.data.get("stakeholder_categories",[]),list) else [],
+                    profile_data=request.data.get("profile_data",{}) if isinstance(request.data.get("profile_data",{}),dict) else {},
+                    service_preferences=request.data.get("service_preferences",[]) if isinstance(request.data.get("service_preferences",[]),list) else [],
+                    sms_opt_in=bool(request.data.get("sms_opt_in",False)),
+                    email_opt_in=bool(request.data.get("email_opt_in",False)),
+                    whatsapp_opt_in=bool(request.data.get("whatsapp_opt_in",False)),
+                )
+
+        except Exception:
+            return Response(
+                {"detail": "Registration could not be completed."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response(
+            {
+                "user": UserSerializer(user).data,
+                "workspace_id": workspace.id,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class MeView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        return Response(UserSerializer(request.user).data)
+
+
+# ============================================================
+# WORKSPACES
+# ============================================================
+
+class WorkspaceView(generics.ListCreateAPIView):
+    permission_classes = [IsAuthenticated]
+    serializer_class = WorkspaceSerializer
+
+    def get_queryset(self):
+        return accessible(self.request.user)
+
+    def perform_create(self, serializer):
+        serializer.save(owner=self.request.user)
+
+
+class WorkspaceMembersView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, workspace_id):
+        workspace = accessible_workspace_or_404(
+            request.user,
+            workspace_id,
+        )
+
+        if workspace is None:
+            return Response(
+                {"detail": "Workspace not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        rows = [
+            {
+                "user_id": workspace.owner_id,
+                "username": workspace.owner.username,
+                "role": "OWNER",
+            }
+        ]
+
+        memberships = workspace.memberships.select_related("user")
+
+        rows.extend([
+            {
+                "user_id": membership.user_id,
+                "username": membership.user.username,
+                "role": membership.role,
+            }
+            for membership in memberships
+        ])
+
+        return Response(rows)
+
+    def post(self, request, workspace_id):
+        workspace = accessible_workspace_or_404(
+            request.user,
+            workspace_id,
+        )
+
+        if workspace is None:
+            return Response(
+                {"detail": "Workspace not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if not can_review_workspace(workspace, request.user):
+            return Response(
+                {"detail": "Only the workspace owner can manage membership."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        username = request.data.get("username", "")
+        role = request.data.get("role", "ENGINEER")
+
+        if not isinstance(username, str):
+            return Response(
+                {"detail": "Invalid username."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        username = username.strip()
+
+        if role not in ("ENGINEER", "VIEWER"):
+            return Response(
+                {"detail": "Role must be ENGINEER or VIEWER."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            user = User.objects.get(username=username)
+        except User.DoesNotExist:
+            return Response(
+                {
+                    "detail": (
+                        "User does not exist. They must register before "
+                        "being added."
+                    )
+                },
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if user.id == workspace.owner_id:
+            return Response(
+                {"detail": "The workspace owner is already the owner."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        membership, created = Membership.objects.update_or_create(
+            workspace=workspace,
+            user=user,
+            defaults={"role": role},
+        )
+
+        return Response(
+            {
+                "user_id": user.id,
+                "username": user.username,
+                "role": membership.role,
+                "created": created,
+            },
+            status=(
+                status.HTTP_201_CREATED
+                if created
+                else status.HTTP_200_OK
+            ),
+        )
+
+    def delete(self, request, workspace_id):
+        workspace = accessible_workspace_or_404(
+            request.user,
+            workspace_id,
+        )
+
+        if workspace is None:
+            return Response(
+                {"detail": "Workspace not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if not can_review_workspace(workspace, request.user):
+            return Response(
+                {"detail": "Only the workspace owner can manage membership."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        user_id = request.query_params.get("user_id")
+
+        try:
+            user_id = parse_positive_id(user_id, "user_id")
+            membership = workspace.memberships.get(user_id=user_id)
+        except (Membership.DoesNotExist, serializers.ValidationError):
+            return Response(
+                {"detail": "Membership not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        membership.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# ============================================================
+# COMPONENT CATALOGUE
+# ============================================================
+
+class ProfileViewSet(viewsets.ModelViewSet):
+    permission_classes = [IsAuthenticated]
+    serializer_class = ProfileSerializer
+
+    def get_queryset(self):
+        queryset = TechnicalProfile.objects.filter(
+            workspace__in=accessible(self.request.user)
+        )
+
+        params = self.request.query_params
+
+        workspace_id = params.get("workspace")
+        if workspace_id:
+            queryset = queryset.filter(workspace_id=workspace_id)
+
+        component_type = (
+            params.get("type")
+            or params.get("component_type")
+        )
+
+        if component_type:
+            queryset = queryset.filter(
+                component_type=component_type.upper()
+            )
+
+        manufacturer = params.get("manufacturer")
+        if manufacturer:
+            queryset = queryset.filter(
+                manufacturer__icontains=manufacturer
+            )
+
+        evidence = params.get("evidence")
+        if evidence:
+            queryset = queryset.filter(
+                evidence_level=evidence.upper()
+            )
+
+        profile_status = params.get("status")
+        if profile_status:
+            queryset = queryset.filter(
+                status=profile_status.upper()
+            )
+
+        query = params.get("q")
+        if query:
+            queryset = queryset.filter(
+                Q(name__icontains=query)
+                | Q(manufacturer__icontains=query)
+                | Q(model_code__icontains=query)
+                | Q(reference__icontains=query)
+            )
+
+        return queryset.prefetch_related("evidence_records")
+
+    def perform_create(self, serializer):
+        workspace = accessible_workspace_or_404(
+            self.request.user,
+            self.request.data.get("workspace"),
+        )
+
+        if workspace is None:
+            raise serializers.ValidationError({
+                "workspace": "Select a workspace you can access."
+            })
+
+        if not can_write_workspace(workspace, self.request.user):
+         raise PermissionDenied(
+                "Workspace engineer or owner permission required."
+            )
+
+        serializer.save(
+            workspace=workspace,
+            created_by=self.request.user,
+        )
+
+    def perform_update(self, serializer):
+        profile = self.get_object()
+
+        if not can_write_workspace(profile.workspace, self.request.user):
+          raise  PermissionDenied(
+                "Workspace engineer or owner permission required."
+            )
+
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        if not can_write_workspace(instance.workspace, self.request.user):
+          raise  PermissionDenied(
+                "Workspace engineer or owner permission required."
+            )
+
+        instance.delete()
+
+    @action(
+        detail=True,
+        methods=["get", "post"],
+        url_path="evidence",
+    )
+    def evidence(self, request, pk=None):
+        profile = self.get_object()
+
+        if request.method == "GET":
+            records = profile.evidence_records.all()
+
+            return Response(
+                ProfileEvidenceSerializer(
+                    records,
+                    many=True,
+                ).data
+            )
+
+        if not can_write_workspace(profile.workspace, request.user):
+            return Response(
+                {"detail": "Workspace engineer or owner permission required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        serializer = ProfileEvidenceSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        evidence = serializer.save(
+            profile=profile,
+            created_by=request.user,
+        )
+
+        return Response(
+            ProfileEvidenceSerializer(evidence).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path=r"evidence/(?P<evidence_id>[^/.]+)/review",
+    )
+    def review_evidence(self, request, pk=None, evidence_id=None):
+        profile = self.get_object()
+
+        if not can_review_workspace(profile.workspace, request.user):
+            return Response(
+                {"detail": "Only a workspace owner may review evidence."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        try:
+            evidence = profile.evidence_records.get(pk=evidence_id)
+        except ProfileEvidence.DoesNotExist:
+            return Response(
+                {"detail": "Evidence record not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        review_state = request.data.get("review_state")
+
+        allowed_states = {
+            "REVIEWED",
+            "CONFLICTED",
+            "REJECTED",
+            "UNREVIEWED",
+        }
+
+        if review_state not in allowed_states:
+            return Response(
+                {"detail": "Invalid review_state."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        reviewer_notes = request.data.get("reviewer_notes", "")
+
+        if not isinstance(reviewer_notes, str):
+            return Response(
+                {"detail": "Reviewer notes must be text."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        evidence.review_state = review_state
+        evidence.reviewer_notes = reviewer_notes
+
+        if review_state == "UNREVIEWED":
+            evidence.reviewed_by = None
+            evidence.reviewed_at = None
+        else:
+            evidence.reviewed_by = request.user
+            evidence.reviewed_at = timezone.now()
+
+        evidence.save()
+
+        return Response(ProfileEvidenceSerializer(evidence).data)
+
+    @action(detail=False, methods=["post"])
+    def compare(self, request):
+        ids = request.data.get("profile_ids", [])
+
+        if not isinstance(ids, list) or not 2 <= len(ids) <= 5:
+            return Response(
+                {"detail": "Supply between 2 and 5 profile_ids."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            clean_ids = [
+                parse_positive_id(value, "profile_ids")
+                for value in ids
+            ]
+        except serializers.ValidationError:
+            return Response(
+                {"detail": "profile_ids must contain positive integer IDs."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if len(set(clean_ids)) != len(clean_ids):
+            return Response(
+                {"detail": "Duplicate profile IDs are not allowed."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        profiles = list(
+            self.get_queryset().filter(id__in=clean_ids)
+        )
+
+        if len(profiles) != len(clean_ids):
+            return Response(
+                {
+                    "detail": (
+                        "One or more profiles are unavailable "
+                        "in your workspaces."
+                    )
+                },
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        profile_map = {profile.id: profile for profile in profiles}
+        profiles = [profile_map[identifier] for identifier in clean_ids]
+
+        keys = []
+
+        for profile in profiles:
+            for key in profile.specifications.keys():
+                if key not in keys:
+                    keys.append(key)
+
+        rows = [
+            {
+                "field": key,
+                "values": [
+                    {
+                        "profile_id": profile.id,
+                        "profile": profile.name,
+                        "value": profile.specifications.get(key),
+                    }
+                    for profile in profiles
+                ],
+            }
+            for key in keys
+        ]
+
+        return Response({
+            "profiles": [
+                {
+                    "id": profile.id,
+                    "reference": profile.reference,
+                    "name": profile.name,
+                    "type": profile.component_type,
+                    "manufacturer": profile.manufacturer,
+                    "model_code": profile.model_code,
+                    "evidence_level": profile.evidence_level,
+                }
+                for profile in profiles
+            ],
+            "fields": rows,
+            "note": (
+                "Values are compared as recorded. Unit normalization "
+                "and engineering equivalence are not inferred."
+            ),
+        })
+
+
+# ============================================================
+# COMPATIBILITY ANALYSIS
+# ============================================================
+
+class AnalysisViewSet(viewsets.ReadOnlyModelViewSet):
+    permission_classes = [IsAuthenticated]
+    serializer_class = AnalysisSerializer
+
+    def get_queryset(self):
+        return (
+            AnalysisRun.objects
+            .filter(workspace__in=accessible(self.request.user))
+            .select_related(
+                "vehicle",
+                "battery",
+                "station",
+                "workspace",
+                "performed_by",
+            )
+        )
+
+    @action(detail=False, methods=["post"])
+    def run(self, request):
+        required_fields = (
+            "workspace",
+            "vehicle",
+            "battery",
+            "station",
+        )
+
+        missing = [
+            field for field in required_fields
+            if field not in request.data
+        ]
+
+        if missing:
+            return Response(
+                {
+                    "detail": "Missing required fields.",
+                    "fields": missing,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        identifiers = {}
+
+        try:
+            for field in required_fields:
+                identifiers[field] = parse_positive_id(
+                    request.data.get(field),
+                    field,
+                )
+        except serializers.ValidationError as exc:
+            return Response(
+                exc.detail,
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        workspace = accessible(request.user).filter(
+            pk=identifiers["workspace"]
+        ).first()
+
+        if workspace is None:
+            return Response(
+                {"detail": "Workspace not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if not can_write_workspace(workspace, request.user):
+            return Response(
+                {"detail": "Workspace engineer or owner permission required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        requirements = {
+            "vehicle": "VEHICLE",
+            "battery": "BATTERY",
+            "station": "STATION",
+        }
+
+        profiles = {}
+
+        for field, expected_type in requirements.items():
+            profile = TechnicalProfile.objects.filter(
+                pk=identifiers[field],
+                workspace=workspace,
+            ).first()
+
+            if profile is None:
+                return Response(
+                    {
+                        "detail": (
+                            f"{field.capitalize()} profile not found "
+                            "in this workspace."
+                        ),
+                        "field": field,
+                    },
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            if profile.component_type != expected_type:
+                return Response(
+                    {
+                        "detail": (
+                            f"The selected {field} profile must have "
+                            f"component type {expected_type}."
+                        ),
+                        "field": field,
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if profile.status != "ACTIVE":
+                return Response(
+                    {
+                        "detail": (
+                            f"The selected {field} profile must be active."
+                        ),
+                        "field": field,
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            profiles[field] = profile
+
+        with transaction.atomic():
+            result = run_compatibility(
+                profiles["vehicle"],
+                profiles["battery"],
+                profiles["station"],
+            )
+
+            analysis = AnalysisRun.objects.create(
+                workspace=workspace,
+                vehicle=profiles["vehicle"],
+                battery=profiles["battery"],
+                station=profiles["station"],
+                outcome=result["outcome"],
+                passed=result["passed"],
+                failed=result["failed"],
+                unknown=result["unknown"],
+                result_snapshot=result,
+                performed_by=request.user,
+            )
+
+        return Response(
+            {
+                "id": analysis.id,
+                "reference": analysis.reference,
+                **result,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+# ============================================================
+# INTERFACE CONTRACTS
+# ============================================================
+
+class ContractViewSet(viewsets.ModelViewSet):
+    permission_classes = [IsAuthenticated]
+    serializer_class = ContractSerializer
+
+    def get_queryset(self):
+        return (
+            InterfaceContract.objects
+            .filter(workspace__in=accessible(self.request.user))
+            .select_related(
+                "workspace",
+                "vehicle",
+                "battery",
+                "station",
+                "created_by",
+            )
+            .prefetch_related("revisions")
+        )
+
+    def _validate_components(self, workspace, data):
+        requirements = {
+            "vehicle": "VEHICLE",
+            "battery": "BATTERY",
+            "station": "STATION",
+        }
+
+        profiles = {}
+
+        for field, expected_type in requirements.items():
+            profile_id = data.get(field)
+
+            if profile_id is None:
+                continue
+
+            clean_id = parse_positive_id(profile_id, field)
+
+            profile = TechnicalProfile.objects.filter(
+                pk=clean_id,
+                workspace=workspace,
+            ).first()
+
+            if profile is None:
+                raise serializers.ValidationError({
+                    field: "Select a profile from this workspace."
+                })
+
+            if profile.component_type != expected_type:
+                raise serializers.ValidationError({
+                    field: f"Select a {expected_type} profile."
+                })
+
+            profiles[field] = profile
+
+        return profiles
+
+    def perform_create(self, serializer):
+        workspace = accessible_workspace_or_404(
+            self.request.user,
+            self.request.data.get("workspace"),
+        )
+
+        if workspace is None:
+            raise serializers.ValidationError({
+                "workspace": "Select a workspace you can access."
+            })
+
+        if not can_write_workspace(workspace, self.request.user):
+          raise   PermissionDenied(
+                "Workspace engineer or owner permission required."
+            )
+
+        self._validate_components(workspace, self.request.data)
+
+        serializer.save(
+            workspace=workspace,
+            created_by=self.request.user,
+        )
+
+    def perform_update(self, serializer):
+        contract = self.get_object()
+
+        if not can_write_workspace(contract.workspace, self.request.user):
+          raise   PermissionDenied(
+                "Workspace engineer or owner permission required."
+            )
+
+        data = {
+            "vehicle": self.request.data.get(
+                "vehicle", contract.vehicle_id
+            ),
+            "battery": self.request.data.get(
+                "battery", contract.battery_id
+            ),
+            "station": self.request.data.get(
+                "station", contract.station_id
+            ),
+        }
+
+        self._validate_components(contract.workspace, data)
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        if not can_write_workspace(instance.workspace, self.request.user):
+           raise   PermissionDenied(
+                "Workspace engineer or owner permission required."
+            )
+
+        instance.delete()
+
+    @action(detail=True, methods=["get", "post"])
+    def revisions(self, request, pk=None):
+        contract = self.get_object()
+
+        if request.method == "GET":
+            return Response(
+                RevisionSerializer(
+                    contract.revisions.all(),
+                    many=True,
+                ).data
+            )
+
+        if not can_write_workspace(contract.workspace, request.user):
+            return Response(
+                {"detail": "Workspace engineer or owner permission required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        requirements = request.data.get("requirements", {})
+        notes = request.data.get("notes", "")
+
+        if not isinstance(requirements, dict):
+            return Response(
+                {"detail": "requirements must be a JSON object."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not isinstance(notes, str):
+            return Response(
+                {"detail": "notes must be text."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            locked_contract = (
+                InterfaceContract.objects
+                .select_for_update()
+                .get(pk=contract.pk)
+            )
+
+            latest_version = (
+                locked_contract.revisions
+                .order_by("-version")
+                .values_list("version", flat=True)
+                .first()
+                or 0
+            )
+
+            snapshot = {
+                "vehicle": {
+                    "reference": locked_contract.vehicle.reference,
+                    "name": locked_contract.vehicle.name,
+                    "version": locked_contract.vehicle.version,
+                    "specifications": locked_contract.vehicle.specifications,
+                },
+                "battery": {
+                    "reference": locked_contract.battery.reference,
+                    "name": locked_contract.battery.name,
+                    "version": locked_contract.battery.version,
+                    "specifications": locked_contract.battery.specifications,
+                },
+                "station": {
+                    "reference": locked_contract.station.reference,
+                    "name": locked_contract.station.name,
+                    "version": locked_contract.station.version,
+                    "specifications": locked_contract.station.specifications,
+                },
+            }
+
+            revision = InterfaceContractRevision.objects.create(
+                contract=locked_contract,
+                version=latest_version + 1,
+                requirements=requirements,
+                profile_snapshot=snapshot,
+                notes=notes,
+                created_by=request.user,
+            )
+
+        return Response(
+            RevisionSerializer(revision).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+    @action(detail=True, methods=["post"])
+    def validate(self, request, pk=None):
+        contract = self.get_object()
+
+        result = run_compatibility(
+            contract.vehicle,
+            contract.battery,
+            contract.station,
+        )
+
+        return Response({
+            **result,
+            "contract": contract.reference,
+        })
+
+
+# ============================================================
+# DASHBOARD
+# ============================================================
+
+class DashboardView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        workspaces = accessible(request.user)
+
+        profiles = TechnicalProfile.objects.filter(
+            workspace__in=workspaces
+        )
+
+        analyses = AnalysisRun.objects.filter(
+            workspace__in=workspaces
+        )
+
+        contracts = InterfaceContract.objects.filter(
+            workspace__in=workspaces
+        )
+
+        simulations = ProtocolSimulation.objects.filter(
+            workspace__in=workspaces
+        )
+
+        compliance = ComplianceEvidence.objects.filter(
+            workspace__in=workspaces
+        )
+
+        return Response({
+            "workspaces": workspaces.count(),
+            "profiles": profiles.count(),
+            "analyses": analyses.count(),
+            "contracts": contracts.count(),
+            "simulations": simulations.count(),
+            "compliance_entries": compliance.count(),
+
+            "profile_types": list(
+                profiles.values("component_type").annotate(
+                    count=Count("id")
+                )
+            ),
+
+            "analysis_outcomes": list(
+                analyses.values("outcome").annotate(
+                    count=Count("id")
+                )
+            ),
+
+            "recent_analyses": AnalysisSerializer(
+                analyses.select_related(
+                    "vehicle",
+                    "battery",
+                    "station",
+                )[:6],
+                many=True,
+            ).data,
+        })
+
+
+# ============================================================
+# DATASET INGESTION AND PROFILING
+# ============================================================
+
+class DatasetUploadView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        queryset = DatasetImport.objects.filter(
+            workspace__in=accessible(request.user)
+        ).select_related("workspace", "uploaded_by")
+
+        workspace_id = request.query_params.get("workspace")
+
+        if workspace_id:
+            try:
+                workspace_id = parse_positive_id(
+                    workspace_id,
+                    "workspace",
+                )
+            except serializers.ValidationError:
+                return Response(
+                    {"detail": "Invalid workspace ID."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            queryset = queryset.filter(workspace_id=workspace_id)
+
+        return Response(
+            DatasetSerializer(queryset, many=True).data
+        )
+
+    def post(self, request):
+        uploaded_file = request.FILES.get("file")
+        workspace_id = request.data.get("workspace")
+
+        if uploaded_file is None:
+            return Response(
+                {"detail": "Upload a CSV file."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if uploaded_file.size > MAX_DATASET_SIZE:
+            return Response(
+                {"detail": "CSV exceeds the 20 MB upload limit."},
+                status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            )
+
+        if not uploaded_file.name.lower().endswith(".csv"):
+            return Response(
+                {"detail": "Only CSV datasets are supported."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        workspace = accessible_workspace_or_404(
+            request.user,
+            workspace_id,
+        )
+
+        if workspace is None:
+            return Response(
+                {"detail": "Workspace not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if not can_write_workspace(workspace, request.user):
+            return Response(
+                {"detail": "Workspace engineer or owner permission required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        try:
+            raw = uploaded_file.read()
+
+            digest = hashlib.sha256(raw).hexdigest()
+            text = raw.decode("utf-8-sig")
+
+            reader = csv.DictReader(io.StringIO(text))
+            headers = reader.fieldnames or []
+
+            if not headers:
+                raise ValueError("Missing CSV headers.")
+
+            if any(
+                not isinstance(header, str) or not header.strip()
+                for header in headers
+            ):
+                raise ValueError("Blank CSV header.")
+
+            if len(headers) > MAX_DATASET_COLUMNS:
+                raise ValueError("Too many columns.")
+
+            if len(set(headers)) != len(headers):
+                raise ValueError("Duplicate column names.")
+
+            rows = []
+            missing = {header: 0 for header in headers}
+            seen_rows = set()
+            duplicate_count = 0
+
+            for row in reader:
+                if len(rows) >= MAX_DATASET_ROWS:
+                    raise ValueError("Too many rows.")
+
+                if None in row:
+                    raise ValueError("Inconsistent CSV row structure.")
+
+                rows.append(row)
+
+                for header in headers:
+                    if row.get(header) in (None, ""):
+                        missing[header] += 1
+
+                fingerprint = tuple(
+                    (header, str(row.get(header, "")))
+                    for header in headers
+                )
+
+                if fingerprint in seen_rows:
+                    duplicate_count += 1
+                else:
+                    seen_rows.add(fingerprint)
+
+            sample = rows[:10]
+
+        except (UnicodeDecodeError, csv.Error, ValueError):
+            return Response(
+                {
+                    "detail": (
+                        "Could not parse CSV. Check UTF-8 encoding, "
+                        "unique column names, consistent rows, valid "
+                        "headers and the 500,000-row limit."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        source_url = request.data.get("source_url", "")
+        licence = request.data.get("licence", "")
+
+        if not isinstance(source_url, str) or not isinstance(licence, str):
+            return Response(
+                {"detail": "Source URL and licence must be text."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        uploaded_file.seek(0)
+
+        quality_report = {
+            "missing_values_by_column": missing,
+            "duplicate_rows_detected": duplicate_count,
+            "sample_size": len(sample),
+            "rows_scanned": len(rows),
+            "file_sha256": digest,
+        }
+
+        try:
+            with transaction.atomic():
+                dataset = DatasetImport.objects.create(
+                    workspace=workspace,
+                    filename=uploaded_file.name,
+                    row_count=len(rows),
+                    column_names=headers,
+                    status="PROFILED",
+                    uploaded_by=request.user,
+                    source_url=source_url,
+                    licence=licence,
+                    file_sha256=digest,
+                    raw_file=uploaded_file,
+                    sample_rows=sample,
+                    quality_report=quality_report,
+                    notes=(
+                        "Original CSV retained with SHA-256 provenance. "
+                        "Schema profiling only; row-to-component mapping "
+                        "requires a separate reviewed workflow."
+                    ),
+                )
+
+        except Exception:
+            return Response(
+                {"detail": "Dataset could not be stored."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response(
+            DatasetSerializer(dataset).data,
+            status=status.HTTP_201_CREATED,
+        )
