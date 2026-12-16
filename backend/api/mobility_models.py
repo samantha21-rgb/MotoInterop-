@@ -62,6 +62,14 @@ class MobilityBooking(models.Model):
     destination_label = models.CharField(max_length=255)
     destination_latitude = models.DecimalField(max_digits=10, decimal_places=7)
     destination_longitude = models.DecimalField(max_digits=10, decimal_places=7)
+    scheduled_for = models.DateTimeField(null=True, blank=True)
+    ride_category = models.CharField(max_length=32, default="E_MOTO")
+    payment_method = models.CharField(max_length=20, default="MPESA")
+    passenger_count = models.PositiveSmallIntegerField(default=1)
+    book_for_other = models.BooleanField(default=False)
+    passenger_name = models.CharField(max_length=120, blank=True)
+    passenger_phone = models.CharField(max_length=24, blank=True)
+    ride_notes = models.TextField(blank=True)
     estimated_distance_km = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True)
     estimated_fare = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     final_fare = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
@@ -73,6 +81,17 @@ class MobilityBooking(models.Model):
     completed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+
+class TripRating(models.Model):
+    booking = models.OneToOneField(MobilityBooking, on_delete=models.CASCADE, related_name="passenger_rating")
+    customer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="mobility_trip_ratings")
+    score = models.PositiveSmallIntegerField()
+    feedback = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
 
 
 class DriverLocationPing(models.Model):
@@ -97,16 +116,41 @@ class OTPChallenge(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
 
+
 class NotificationMessage(models.Model):
-    CHANNELS = [("SMS", "SMS"), ("EMAIL", "Email"), ("WHATSAPP", "WhatsApp"), ("IN_APP", "In-app")]
-    STATUSES = [("QUEUED", "Queued"), ("SENT", "Sent"), ("FAILED", "Failed"), ("DEMO", "Demo only")]
-    recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="mobility_notifications")
+    CHANNELS = [
+        ("SMS", "SMS"),
+        ("EMAIL", "Email"),
+        ("WHATSAPP", "WhatsApp"),
+        ("IN_APP", "In-app")
+    ]
+    STATUSES = [
+        ("QUEUED", "Queued"),
+        ("SENT", "Sent"),
+        ("FAILED", "Failed"),
+        ("DEMO", "Demo only")
+    ]
+
+    recipient = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="mobility_notifications"
+    )
     channel = models.CharField(max_length=12, choices=CHANNELS)
     subject = models.CharField(max_length=180, blank=True)
     body = models.TextField()
     status = models.CharField(max_length=10, choices=STATUSES, default="QUEUED")
     provider_reference = models.CharField(max_length=160, blank=True)
+
+    deduplication_key = models.CharField(
+        max_length=160,
+        unique=True,
+        null=True,
+        blank=True
+    )
+
     created_at = models.DateTimeField(auto_now_add=True)
+
 
 
 class SupportTicket(models.Model):
@@ -155,3 +199,12 @@ class MpesaPayment(models.Model):
     callback_payload=models.JSONField(default=dict,blank=True)
     created_at=models.DateTimeField(auto_now_add=True)
     updated_at=models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["mpesa_receipt_number"],
+                condition=~models.Q(mpesa_receipt_number=""),
+                name="unique_nonempty_mpesa_receipt"
+            )
+        ]

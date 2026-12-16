@@ -1,0 +1,33 @@
+MOTOInterop image attribution and licensing
+===========================================
+
+The following externally hosted photographs are referenced by the frontend. They are not owned by MotoInterop. Keep these credits with any redistributed copy of the frontend.
+
+1) Public landing page — electric motorcycle
+   File: Electrocat - electric motorcycle.JPG
+   Creator: Jan Ainali
+   Source: https://commons.wikimedia.org/wiki/File:Electrocat_-_electric_motorcycle.JPG
+   License: Creative Commons Attribution 3.0 Unported (CC BY 3.0)
+   License URL: https://creativecommons.org/licenses/by/3.0/
+   Changes: Used as a frontend image; no edits made.
+
+2) Engineering overview — electric motors workshop
+   File: ElectricMotorsWorkshop.JPG
+   Creator: Arne Hückelheim
+   Source: https://commons.wikimedia.org/wiki/File:ElectricMotorsWorkshop.JPG
+   License: Creative Commons Attribution-ShareAlike 3.0 Unported (CC BY-SA 3.0)
+   License URL: https://creativecommons.org/licenses/by-sa/3.0/
+   Changes: Used as a frontend image; no edits made.
+   Note: The photograph depicts a general electric-motor repair workshop, not a motorcycle-specific engineering lab.
+
+3) Station Operator workspace — e-scooter battery swap station
+   File: E-Scooter Battery-Swap-Station Beijing March 2024.jpg
+   Creator: Coronium
+   Source: https://commons.wikimedia.org/wiki/File:E-Scooter_Battery-Swap-Station_Beijing_March_2024.jpg
+   License: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
+   License URL: https://creativecommons.org/licenses/by-sa/4.0/
+   Changes: Used as a frontend image; no edits made.
+
+Important deployment note
+-------------------------
+These image references load from upload.wikimedia.org and therefore require an internet connection in the browser. The application source does not bundle local copies of these photographs. If you need offline presentation, download the original files from the source pages, place them in frontend/public/images/assets/, and change the corresponding image src values in frontend/src/App.jsx to local /images/assets/... paths. Observe the listed attribution and share-alike terms when redistributing modified versions.

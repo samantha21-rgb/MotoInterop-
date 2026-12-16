@@ -2,6 +2,12 @@ $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $Backend = Join-Path $Root 'backend'
 $Frontend = Join-Path $Root 'frontend'
+$Database = Join-Path $Backend 'db.sqlite3'
+$DatabaseBackup = Join-Path $Backend 'db.sqlite3.before_mobility_migration.bak'
+if (!(Test-Path $Database) -and (Test-Path $DatabaseBackup)) {
+  Copy-Item $DatabaseBackup $Database
+  Write-Host 'Restored the bundled database backup, including its existing administrator account.' -ForegroundColor Yellow
+}
 Write-Host 'MotoInterop Lab — first-time setup' -ForegroundColor Cyan
 py -3.13 --version
 if ($LASTEXITCODE -ne 0) { throw 'Python 3.13 not found. Install Python 3.13 and enable the Python launcher.' }

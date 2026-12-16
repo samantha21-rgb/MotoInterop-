@@ -56,3 +56,22 @@ The website now includes initial role-aware customer and driver experiences, boo
 Start with `START_HERE.md`. Read `docs/PROJECT_STATUS.md` and `docs/ROADMAP.md` before enabling external services. Copy `backend/.env.example` to `backend/.env` and configure credentials locally; do not put secrets in the ZIP.
 
 This is a development foundation, not a production-ready ride-hailing, payment, emergency-response or safety-certified service. Driver approval, operational dispatch, routing/ETA, refunds/reconciliation, full role-permission audits, provider verification and external service credentials remain release gates. The AI Copilot is currently a fixed-guidance preview.
+
+
+## Existing administrator account recovery
+
+The ZIP includes `backend/db.sqlite3.before_mobility_migration.bak`. On first setup,
+the Windows setup script copies this backup to `backend/db.sqlite3` only when no
+live database exists, then applies the pending Django migrations. The backup
+contains an existing Django superuser account (`Samantha`). Django stores only a
+password hash, not the original plaintext password, so this archive cannot reveal
+the old password. If the original password is unavailable, reset it locally after
+setup with:
+
+```powershell
+cd backend
+.venv\Scripts\python.exe manage.py changepassword Samantha
+```
+
+Do not delete or replace an existing `db.sqlite3` when it contains current data.
+Keep a separate backup before applying migrations.

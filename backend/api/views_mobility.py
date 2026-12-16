@@ -4,7 +4,7 @@ from datetime import timedelta
 from decimal import Decimal
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.db import transaction
+from django.db import transaction, IntegrityError
 from django.contrib.auth.hashers import make_password, check_password
 from django.core.mail import send_mail
 from django.utils import timezone
@@ -14,7 +14,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.throttling import UserRateThrottle
 from .mobility_models import (MobilityStation, DriverProfile, MobilityBooking, DriverLocationPing,
-    OTPChallenge, NotificationMessage, SupportTicket, WalletTransaction, MpesaPayment)
+    OTPChallenge, NotificationMessage, SupportTicket, WalletTransaction, MpesaPayment, TripRating)
 
 
 
@@ -62,7 +62,8 @@ class BookingSerializer(serializers.ModelSerializer):
         model = MobilityBooking
         fields = ["id","reference","customer","customer_name","customer_phone","driver","driver_name","driver_phone","booking_type",
                   "status","pickup_label","pickup_latitude","pickup_longitude","destination_label",
-                  "destination_latitude","destination_longitude","estimated_distance_km","estimated_fare",
+                  "destination_latitude","destination_longitude","scheduled_for","ride_category","payment_method","passenger_count",
+                  "book_for_other","passenger_name","passenger_phone","ride_notes","estimated_distance_km","estimated_fare",
                   "final_fare","accepted_at","started_at","completed_at","created_at","updated_at"]
         read_only_fields = ["id","reference","customer","driver","status","accepted_at","started_at","completed_at","created_at","updated_at"]
     def get_driver_phone(self,obj):
@@ -128,69 +129,337 @@ class DriverProfileView(APIView):
 
 
 class BookingListCreateView(APIView):
-    permission_classes=[IsAuthenticated]
-    def get(self,request):
-        role = getattr(getattr(request.user,"motointerop_account",None),"role","")
-        if role == "DRIVER":
-            qs = MobilityBooking.objects.filter(driver=request.user) | MobilityBooking.objects.filter(driver__isnull=True,status="REQUESTED")
-        else:
-            qs=MobilityBooking.objects.filter(customer=request.user) | MobilityBooking.objects.filter(driver=request.user)
-        return Response(BookingSerializer(qs.distinct().order_by("-created_at")[:100],many=True).data)
-    def post(self,request):
-        account=getattr(request.user,"motointerop_account",None)
-        if not account or not account.is_verified:
-            return Response({"detail":"Verify your mobile number before requesting a ride or delivery."},status=403)
-        serializer=BookingSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        booking=serializer.save(customer=request.user)
-        return Response(BookingSerializer(booking).data,status=201)
+    permission_classes = [IsAuthenticated]
 
+    def get(self, request):
+        role = getattr(
+            getattr(request.user, "motointerop_account", None),
+            "role",
+            ""
+        )
+
+        if role in {"DRIVER", "RIDER"} and hasattr(request.user, "mobility_driver_profile"):
+            qs = (
+                MobilityBooking.objects.filter(driver=request.user)
+                | MobilityBooking.objects.filter(
+                    driver__isnull=True,
+                    status="REQUESTED"
+                )
+            )
+        else:
+            qs = MobilityBooking.objects.filter(customer=request.user)
+
+        return Response(
+            BookingSerializer(
+                qs.distinct().order_by("-created_at")[:100],
+                many=True,
+                context={"request": request}
+            ).data
+        )
+
+    def post(self, request):
+        account = getattr(request.user, "motointerop_account", None)
+
+        if not account or not account.is_verified:
+            return Response(
+                {"detail": "Verify your mobile number before requesting a ride."},
+                status=403
+            )
+
+        data = request.data.copy()
+
+        # Passenger bookings are motorcycle rides only.
+        if data.get("booking_type", "RIDE") != "RIDE":
+            return Response(
+                {"detail": "Passenger bookings are limited to motorcycle rides."},
+                status=400
+            )
+
+        # Validate coordinates before saving.
+        try:
+            pickup_lat = Decimal(str(data["pickup_latitude"]))
+            pickup_lon = Decimal(str(data["pickup_longitude"]))
+            destination_lat = Decimal(str(data["destination_latitude"]))
+            destination_lon = Decimal(str(data["destination_longitude"]))
+        except (KeyError, TypeError, ValueError, ArithmeticError):
+            return Response(
+                {"detail": "Valid pickup and destination coordinates are required."},
+                status=400
+            )
+
+        coordinates = [
+            pickup_lat, pickup_lon, destination_lat, destination_lon
+        ]
+
+        if not (
+            Decimal("-90") <= pickup_lat <= Decimal("90")
+            and Decimal("-180") <= pickup_lon <= Decimal("180")
+            and Decimal("-90") <= destination_lat <= Decimal("90")
+            and Decimal("-180") <= destination_lon <= Decimal("180")
+        ):
+            return Response(
+                {"detail": "One or more coordinates are outside valid ranges."},
+                status=400
+            )
+
+        if not data.get("pickup_label") or not data.get("destination_label"):
+            return Response(
+                {"detail": "Pickup and destination names are required."},
+                status=400
+            )
+
+        data["booking_type"] = "RIDE"
+        data["ride_category"] = str(data.get("ride_category") or "E_MOTO")[:32]
+        data["payment_method"] = str(data.get("payment_method") or "MPESA")[:20]
+        if data["payment_method"] not in {"MPESA", "CASH", "WALLET"}:
+            return Response({"detail": "Choose a supported payment method."}, status=400)
+        try:
+            passenger_count = int(data.get("passenger_count") or 1)
+        except (TypeError, ValueError):
+            return Response({"detail": "Passenger count must be a whole number."}, status=400)
+        if passenger_count != 1:
+            return Response({"detail": "Electric motorcycle bookings are limited to one passenger per motorcycle."}, status=400)
+        data["passenger_count"] = passenger_count
+        data["book_for_other"] = bool(data.get("book_for_other", False))
+        if data["book_for_other"]:
+            passenger_phone = str(data.get("passenger_phone") or "").replace(" ", "")
+            if not passenger_phone or not str(data.get("passenger_name") or "").strip():
+                return Response({"detail": "Passenger name and phone are required when booking for another person."}, status=400)
+            if not (passenger_phone.startswith("+254") and len(passenger_phone) == 13 or passenger_phone.startswith("0") and len(passenger_phone) == 10):
+                return Response({"detail": "Enter a valid Kenyan passenger phone number."}, status=400)
+            data["passenger_phone"] = passenger_phone
+        else:
+            data["passenger_name"] = ""
+            data["passenger_phone"] = ""
+        scheduled_for = data.get("scheduled_for")
+        if scheduled_for:
+            from django.utils.dateparse import parse_datetime
+            scheduled_dt = parse_datetime(str(scheduled_for))
+            if not scheduled_dt:
+                return Response({"detail": "Scheduled pickup must be a valid date and time."}, status=400)
+            if timezone.is_naive(scheduled_dt):
+                scheduled_dt = timezone.make_aware(scheduled_dt, timezone.get_current_timezone())
+            if scheduled_dt <= timezone.now():
+                return Response({"detail": "Scheduled pickup must be in the future."}, status=400)
+            data["scheduled_for"] = scheduled_dt
+        else:
+            data["scheduled_for"] = None
+        data["ride_notes"] = str(data.get("ride_notes") or "")[:1000]
+        # Server-side indicative fare: road-distance factor plus category base/per-km.
+        from math import radians, sin, cos, asin, sqrt
+        dlat = radians(float(destination_lat - pickup_lat))
+        dlon = radians(float(destination_lon - pickup_lon))
+        hav = sin(dlat/2)**2 + cos(radians(float(pickup_lat))) * cos(radians(float(destination_lat))) * sin(dlon/2)**2
+        straight_km = 6371 * 2 * asin(sqrt(min(1, hav)))
+        road_km = straight_km * 1.25
+        tariff = {
+            "E_MOTO": (65, 28),
+            "E_MOTO_COMFORT": (85, 34),
+            "E_MOTO_RANGE": (95, 36),
+            "E_MOTO_CARGO": (110, 40),
+        }.get(data["ride_category"], (65, 28))
+        data["estimated_distance_km"] = round(road_km, 2)
+        data["estimated_fare"] = max(80, round((tariff[0] + road_km * tariff[1]) / 5) * 5)
+
+        serializer = BookingSerializer(
+            data=data,
+            context={"request": request}
+        )
+        serializer.is_valid(raise_exception=True)
+
+        booking = serializer.save(customer=request.user)
+
+        return Response(
+            BookingSerializer(
+                booking,
+                context={"request": request}
+            ).data,
+            status=201
+        )
 
 class BookingActionView(APIView):
-    permission_classes=[IsAuthenticated]
-    def post(self,request,booking_id,action):
-        try: booking=MobilityBooking.objects.get(pk=booking_id)
-        except MobilityBooking.DoesNotExist: return Response({"detail":"Booking not found."},status=404)
-        now=timezone.now()
-        if action=="accept":
-            profile=getattr(request.user,"mobility_driver_profile",None)
-            if not profile or profile.verification_status!="APPROVED" or not profile.is_online:
-                return Response({"detail":"An approved, online driver profile is required."},status=403)
-            if booking.status!="REQUESTED" or booking.driver_id:
-                return Response({"detail":"This booking is no longer available."},status=409)
-            booking.driver=request.user; booking.status="ACCEPTED"; booking.accepted_at=now
-        elif action=="arrived":
-            if booking.driver_id!=request.user.id or booking.status!="ACCEPTED": return Response({"detail":"Not permitted for this booking."},status=403)
-            booking.status="ARRIVED"
-        elif action=="start":
-            if booking.customer_id!=request.user.id or booking.status!="ARRIVED": return Response({"detail":"Only the customer can confirm pickup."},status=403)
-            code=request.data.get("otp","")
-            challenge=OTPChallenge.objects.filter(user=request.user,purpose="PICKUP",consumed_at__isnull=True,expires_at__gt=now).order_by("-created_at").first()
-            if not challenge or not check_password(str(code),challenge.code_hash):
-                return Response({"detail":"Valid pickup OTP required."},status=400)
-            challenge.consumed_at=now; challenge.save(update_fields=["consumed_at"])
-            booking.status="IN_PROGRESS"; booking.started_at=now
-        elif action=="complete":
-            if booking.driver_id!=request.user.id or booking.status!="IN_PROGRESS": return Response({"detail":"Not permitted for this booking."},status=403)
-            code=request.data.get("otp","")
-            challenge=OTPChallenge.objects.filter(user=booking.customer,purpose="COMPLETION",consumed_at__isnull=True,expires_at__gt=now).order_by("-created_at").first()
-            if not challenge or not check_password(str(code),challenge.code_hash):
-                return Response({"detail":"Customer completion OTP required."},status=400)
-            challenge.consumed_at=now; challenge.save(update_fields=["consumed_at"])
-            booking.status="COMPLETED"; booking.completed_at=now
-        elif action=="cancel":
-            if request.user.id not in [booking.customer_id,booking.driver_id] or booking.status in ["COMPLETED","CANCELLED"]:
-                return Response({"detail":"Cancellation is not permitted."},status=403)
-            booking.status="CANCELLED"
-        else: return Response({"detail":"Unsupported action."},status=400)
-        booking.save()
-        message=f"Booking {booking.reference} status is now {booking.get_status_display()}."
-        dispatch_user_message(booking.customer,"IN_APP","Booking update",message)
-        dispatch_user_message(booking.customer,"SMS","MotoInterop booking update",message)
-        dispatch_user_message(booking.customer,"EMAIL","MotoInterop booking update",message)
-        dispatch_user_message(booking.customer,"WHATSAPP","MotoInterop booking update",message)
-        return Response(BookingSerializer(booking).data)
+    permission_classes = [IsAuthenticated]
 
+    def post(self, request, booking_id, action):
+        now = timezone.now()
+
+        with transaction.atomic():
+            try:
+                booking = (
+                    MobilityBooking.objects
+                    .select_for_update()
+                    .get(pk=booking_id)
+                )
+            except MobilityBooking.DoesNotExist:
+                return Response(
+                    {"detail": "Booking not found."},
+                    status=404
+                )
+
+            if action == "accept":
+                profile = (
+                    DriverProfile.objects
+                    .select_for_update()
+                    .filter(user=request.user)
+                    .first()
+                )
+
+                if (
+                    not profile
+                    or profile.verification_status != "APPROVED"
+                    or not profile.is_online
+                    or not profile.is_available
+                ):
+                    return Response(
+                        {"detail": "An approved, online and available driver is required."},
+                        status=403
+                    )
+
+                if booking.status != "REQUESTED" or booking.driver_id:
+                    return Response(
+                        {"detail": "This booking is no longer available."},
+                        status=409
+                    )
+
+                booking.driver = request.user
+                booking.status = "ACCEPTED"
+                booking.accepted_at = now
+                profile.is_available = False
+                profile.save(update_fields=["is_available"])
+
+            elif action == "arrived":
+                if (
+                    booking.driver_id != request.user.id
+                    or booking.status != "ACCEPTED"
+                ):
+                    return Response(
+                        {"detail": "Not permitted for this booking."},
+                        status=403
+                    )
+
+                booking.status = "ARRIVED"
+
+            elif action == "start":
+                if (
+                    booking.customer_id != request.user.id
+                    or booking.status != "ARRIVED"
+                ):
+                    return Response(
+                        {"detail": "Only the customer can confirm pickup."},
+                        status=403
+                    )
+
+                code = str(request.data.get("otp", "")).strip()
+
+                if (
+                    not booking.pickup_otp_hash
+                    or not booking.otp_expires_at
+                    or booking.otp_expires_at <= now
+                    or not check_password(code, booking.pickup_otp_hash)
+                ):
+                    return Response(
+                        {"detail": "A valid booking-specific pickup OTP is required."},
+                        status=400
+                    )
+
+                OTPChallenge.objects.filter(
+                    user=booking.customer,
+                    purpose="PICKUP",
+                    code_hash=booking.pickup_otp_hash,
+                    consumed_at__isnull=True
+                ).update(consumed_at=now)
+
+                booking.pickup_otp_hash = ""
+                booking.status = "IN_PROGRESS"
+                booking.started_at = now
+
+            elif action == "complete":
+                if (
+                    booking.driver_id != request.user.id
+                    or booking.status != "IN_PROGRESS"
+                ):
+                    return Response(
+                        {"detail": "Not permitted for this booking."},
+                        status=403
+                    )
+
+                code = str(request.data.get("otp", "")).strip()
+
+                if (
+                    not booking.completion_otp_hash
+                    or not booking.otp_expires_at
+                    or booking.otp_expires_at <= now
+                    or not check_password(code, booking.completion_otp_hash)
+                ):
+                    return Response(
+                        {"detail": "A valid booking-specific completion OTP is required."},
+                        status=400
+                    )
+
+                OTPChallenge.objects.filter(
+                    user=booking.customer,
+                    purpose="COMPLETION",
+                    code_hash=booking.completion_otp_hash,
+                    consumed_at__isnull=True
+                ).update(consumed_at=now)
+
+                booking.completion_otp_hash = ""
+                booking.status = "COMPLETED"
+                booking.completed_at = now
+
+                DriverProfile.objects.filter(
+                    user_id=booking.driver_id
+                ).update(is_available=True)
+
+            elif action == "cancel":
+                if request.user.id not in [
+                    booking.customer_id,
+                    booking.driver_id
+                ]:
+                    return Response(
+                        {"detail": "Not permitted for this booking."},
+                        status=403
+                    )
+
+                if booking.status in ["COMPLETED", "CANCELLED"]:
+                    return Response(
+                        {"detail": "This booking can no longer be cancelled."},
+                        status=409
+                    )
+
+                booking.status = "CANCELLED"
+
+                if booking.driver_id:
+                    DriverProfile.objects.filter(
+                        user_id=booking.driver_id
+                    ).update(is_available=True)
+
+            else:
+                return Response(
+                    {"detail": "Unsupported action."},
+                    status=400
+                )
+
+            booking.save()
+
+        message = (
+            f"Booking {booking.reference} status is now "
+            f"{booking.get_status_display()}."
+        )
+
+        dispatch_user_message(
+            booking.customer,
+            "IN_APP",
+            "Booking update",
+            message
+        )
+
+        return Response(
+            BookingSerializer(
+                booking,
+                context={"request": request}
+            ).data
+        )
 
 class DriverLocationView(APIView):
     permission_classes=[IsAuthenticated]
@@ -223,51 +492,350 @@ class BookingLocationView(APIView):
                          "speed_kph":ping.speed_kph,"recorded_at":ping.recorded_at})
 
 
+
+
 class OTPRequestView(APIView):
-    permission_classes=[IsAuthenticated]
-    throttle_classes=[OTPThrottle]
-    def post(self,request):
-        phone=str(request.data.get("phone_number","")).strip()
-        if not phone:
-            account=getattr(request.user,"motointerop_account",None)
-            phone=account.phone_number if account else ""
-        purpose=str(request.data.get("purpose","PHONE_VERIFY")).upper()
-        if not phone or len(phone)>24: return Response({"detail":"A valid phone number is required."},status=400)
-        if purpose not in dict(OTPChallenge.PURPOSES): return Response({"detail":"Unsupported OTP purpose."},status=400)
-        code=f"{secrets.randbelow(1000000):06d}"
-        OTPChallenge.objects.create(user=request.user,phone_number=phone,purpose=purpose,code_hash=make_password(code),expires_at=timezone.now()+timedelta(minutes=5))
-        # OTP is never returned to the browser. Deliver by SMS when Africa's Talking
-        # credentials are configured; otherwise development uses a clearly labelled console demo.
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [OTPThrottle]
+
+    def post(self, request):
+        purpose = str(
+            request.data.get("purpose", "PHONE_VERIFY")
+        ).upper()
+        now = timezone.now()
+        account = getattr(request.user, "motointerop_account", None)
+
+        booking = None
+
+        if purpose == "PHONE_VERIFY":
+            phone = str(
+                request.data.get("phone_number")
+                or (account.phone_number if account else "")
+            ).strip()
+
+            if not phone or len(phone) > 24:
+                return Response(
+                    {"detail": "A valid phone number is required."},
+                    status=400
+                )
+
+            message_subject = "Phone verification"
+            message = (
+                "Your MotoInterop verification code is {code}. "
+                "It expires in five minutes."
+            )
+
+        elif purpose in {"PICKUP", "COMPLETION"}:
+            try:
+                booking = MobilityBooking.objects.get(
+                    pk=request.data.get("booking_id")
+                )
+            except (
+                MobilityBooking.DoesNotExist,
+                TypeError,
+                ValueError
+            ):
+                return Response(
+                    {"detail": "Valid booking not found."},
+                    status=404
+                )
+
+            if booking.customer_id != request.user.id:
+                return Response(
+                    {"detail": "Only the passenger can request this code."},
+                    status=403
+                )
+
+            required_status = (
+                "ARRIVED" if purpose == "PICKUP" else "IN_PROGRESS"
+            )
+
+            if booking.status != required_status:
+                return Response(
+                    {"detail": "The booking is not at the required stage."},
+                    status=400
+                )
+
+            phone = str(
+                account.phone_number if account else ""
+            ).strip()
+
+            if not account or not account.is_verified or not phone:
+                return Response(
+                    {"detail": "A verified phone number is required."},
+                    status=403
+                )
+
+            message_subject = (
+                "Pickup verification" if purpose == "PICKUP"
+                else "Ride completion verification"
+            )
+            message = (
+                "Your MotoInterop {purpose} code is {code}. "
+                "It expires in five minutes. "
+                "Do not share it until the relevant journey stage."
+            )
+
+        else:
+            return Response(
+                {"detail": "Unsupported OTP purpose."},
+                status=400
+            )
+
+        code = f"{secrets.randbelow(1000000):06d}"
+        code_hash = make_password(code)
+        expires_at = now + timedelta(minutes=5)
+
+        challenge = OTPChallenge.objects.create(
+            user=request.user,
+            phone_number=phone,
+            purpose=purpose,
+            code_hash=code_hash,
+            expires_at=expires_at
+        )
+
+        if booking:
+            if purpose == "PICKUP":
+                booking.pickup_otp_hash = code_hash
+            else:
+                booking.completion_otp_hash = code_hash
+
+            booking.otp_expires_at = expires_at
+            booking.save(
+                update_fields=[
+                    "pickup_otp_hash",
+                    "completion_otp_hash",
+                    "otp_expires_at",
+                    "updated_at"
+                ]
+            )
+
+        sms_message = message.format(
+            code=code,
+            purpose=purpose.lower()
+        )
+
         try:
-            delivery = deliver_sms(phone, f"Your MotoInterop verification code is {code}. It expires in five minutes.")
-            NotificationMessage.objects.create(recipient=request.user,channel="SMS",subject="Verification code",
-                body="A verification code was requested.",status="DEMO" if delivery=="DEMO" else "SENT")
+            delivery = deliver_sms(phone, sms_message)
+
+            NotificationMessage.objects.create(
+                recipient=request.user,
+                channel="SMS",
+                subject=message_subject,
+                body="A security code was requested.",
+                status="DEMO" if delivery == "DEMO" else "SENT"
+            )
+
         except Exception:
-            return Response({"detail":"OTP delivery is temporarily unavailable. Check SMS provider configuration."},status=503)
-        return Response({"detail":"A verification code has been sent. It expires in five minutes."},status=202)
+            challenge.consumed_at = timezone.now()
+            challenge.save(update_fields=["consumed_at"])
+
+            if booking:
+                if purpose == "PICKUP":
+                    booking.pickup_otp_hash = ""
+                else:
+                    booking.completion_otp_hash = ""
+
+                booking.save(
+                    update_fields=[
+                        "pickup_otp_hash",
+                        "completion_otp_hash",
+                        "updated_at"
+                    ]
+                )
+
+            return Response(
+                {
+                    "detail": (
+                        "OTP delivery failed. Request a new code "
+                        "after checking SMS configuration."
+                    )
+                },
+                status=503
+            )
+
+        return Response(
+            {
+                "detail": (
+                    "A verification code has been sent. "
+                    "It expires in five minutes."
+                )
+            },
+            status=202
+        )
 
 
 class OTPVerifyView(APIView):
-    permission_classes=[IsAuthenticated]
-    throttle_classes=[OTPThrottle]
-    def post(self,request):
-        code=str(request.data.get("code","")).strip()
-        purpose=str(request.data.get("purpose","PHONE_VERIFY")).upper()
-        challenge=OTPChallenge.objects.filter(user=request.user,purpose=purpose,consumed_at__isnull=True,expires_at__gt=timezone.now()).order_by("-created_at").first()
-        if not challenge: return Response({"detail":"No active code. Request a new one."},status=400)
-        if challenge.attempts>=5: return Response({"detail":"Too many attempts. Request a new code."},status=429)
-        challenge.attempts+=1
-        if not check_password(code,challenge.code_hash):
-            challenge.save(update_fields=["attempts"]); return Response({"detail":"Incorrect verification code."},status=400)
-        challenge.consumed_at=timezone.now(); challenge.save(update_fields=["attempts","consumed_at"])
-        if purpose=="PHONE_VERIFY":
-            account=getattr(request.user,"motointerop_account",None)
-            if account:
-                account.phone_number=challenge.phone_number
-                account.is_verified=True
-                account.save(update_fields=["phone_number","is_verified"])
-        return Response({"verified":True,"purpose":purpose})
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [OTPThrottle]
 
+    def post(self, request):
+        code = str(request.data.get("code", "")).strip()
+        purpose = str(
+            request.data.get("purpose", "PHONE_VERIFY")
+        ).upper()
+        now = timezone.now()
+
+        if not code:
+            return Response(
+                {"detail": "Verification code is required."},
+                status=400
+            )
+
+        if purpose == "PHONE_VERIFY":
+            with transaction.atomic():
+                challenge = (
+                    OTPChallenge.objects.select_for_update()
+                    .filter(
+                        user=request.user,
+                        purpose=purpose,
+                        consumed_at__isnull=True,
+                        expires_at__gt=now
+                    )
+                    .order_by("-created_at")
+                    .first()
+                )
+
+                if not challenge:
+                    return Response(
+                        {"detail": "No active code. Request a new one."},
+                        status=400
+                    )
+
+                if challenge.attempts >= 5:
+                    return Response(
+                        {"detail": "Too many attempts. Request a new code."},
+                        status=429
+                    )
+
+                challenge.attempts += 1
+
+                if not check_password(code, challenge.code_hash):
+                    challenge.save(update_fields=["attempts"])
+                    return Response(
+                        {"detail": "Incorrect verification code."},
+                        status=400
+                    )
+
+                challenge.consumed_at = now
+                challenge.save(
+                    update_fields=["attempts", "consumed_at"]
+                )
+
+                account = getattr(
+                    request.user, "motointerop_account", None
+                )
+
+                if account:
+                    account.phone_number = challenge.phone_number
+                    account.is_verified = True
+                    account.save(
+                        update_fields=["phone_number", "is_verified"]
+                    )
+
+            return Response({
+                "verified": True,
+                "purpose": purpose
+            })
+
+        if purpose not in {"PICKUP", "COMPLETION"}:
+            return Response(
+                {"detail": "Unsupported OTP purpose."},
+                status=400
+            )
+
+        try:
+            booking_id = request.data.get("booking_id")
+
+            with transaction.atomic():
+                booking = (
+                    MobilityBooking.objects.select_for_update()
+                    .get(pk=booking_id)
+                )
+
+                if booking.customer_id != request.user.id:
+                    return Response(
+                        {"detail": "Not authorised for this booking."},
+                        status=403
+                    )
+
+                required_status = (
+                    "ARRIVED" if purpose == "PICKUP"
+                    else "IN_PROGRESS"
+                )
+
+                if booking.status != required_status:
+                    return Response(
+                        {"detail": "Booking is not at the required stage."},
+                        status=400
+                    )
+
+                if not booking.otp_expires_at or booking.otp_expires_at <= now:
+                    return Response(
+                        {"detail": "Code expired. Request a new one."},
+                        status=400
+                    )
+
+                stored_hash = (
+                    booking.pickup_otp_hash
+                    if purpose == "PICKUP"
+                    else booking.completion_otp_hash
+                )
+
+                if not stored_hash:
+                    return Response(
+                        {"detail": "No active code. Request a new one."},
+                        status=400
+                    )
+
+                challenge = (
+                    OTPChallenge.objects.select_for_update()
+                    .filter(
+                        user=request.user,
+                        purpose=purpose,
+                        code_hash=stored_hash,
+                        consumed_at__isnull=True,
+                        expires_at__gt=now
+                    )
+                    .first()
+                )
+
+                if not challenge:
+                    return Response(
+                        {"detail": "No active code. Request a new one."},
+                        status=400
+                    )
+
+                if challenge.attempts >= 5:
+                    return Response(
+                        {"detail": "Too many attempts. Request a new code."},
+                        status=429
+                    )
+
+                challenge.attempts += 1
+                challenge.save(update_fields=["attempts"])
+
+                if not check_password(code, stored_hash):
+                    return Response(
+                        {"detail": "Incorrect verification code."},
+                        status=400
+                    )
+
+                return Response({
+                    "verified": True,
+                    "purpose": purpose,
+                    "booking_id": booking.id
+                })
+
+        except (
+            MobilityBooking.DoesNotExist,
+            TypeError,
+            ValueError
+        ):
+            return Response(
+                {"detail": "Valid booking not found."},
+                status=404
+            )
 
 class SupportTicketView(APIView):
     permission_classes=[IsAuthenticated]
@@ -343,116 +911,780 @@ class NotificationListView(APIView):
 
 
 def daraja_request(url, payload=None, headers=None):
-    data=json.dumps(payload).encode() if payload is not None else None
-    req=urllib.request.Request(url,data=data,headers=headers or {},method="POST" if payload is not None else "GET")
-    with urllib.request.urlopen(req,timeout=25) as response:
-        return json.loads(response.read().decode("utf-8"))
+    """Make a JSON request to Safaricom Daraja without exposing credentials."""
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    request = urllib.request.Request(
+        url,
+        data=data,
+        headers=headers or {},
+        method="POST" if payload is not None else "GET",
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=25) as response:
+            raw = response.read().decode("utf-8")
+
+    except urllib.error.HTTPError as exc:
+        # Extract only safe, non-secret error fields for local diagnostics.
+        raw_error = exc.read().decode("utf-8", "replace")
+        try:
+            error_data = json.loads(raw_error)
+        except (TypeError, ValueError):
+            error_data = {}
+
+        error_code = str(error_data.get("errorCode", ""))[:80]
+        error_message = str(error_data.get("errorMessage", ""))[:200]
+
+        request_error = error_data.get("requestError", {})
+        if isinstance(request_error, dict):
+            service_error = request_error.get("serviceException", {})
+            if isinstance(service_error, dict):
+                error_message = str(
+                    service_error.get("text")
+                    or service_error.get("message")
+                    or error_message
+                )[:200]
+
+        raise RuntimeError(
+            f"Daraja returned HTTP {exc.code}; "
+            f"code={error_code or 'unavailable'}; "
+            f"message={error_message or 'unavailable'}"
+        ) from None
+    except urllib.error.URLError:
+        raise RuntimeError("Daraja could not be reached.") from None
+
+    try:
+        result = json.loads(raw)
+    except (TypeError, ValueError):
+        raise RuntimeError("Daraja returned an invalid response.") from None
+
+    if not isinstance(result, dict):
+        raise RuntimeError("Daraja returned an unexpected response.")
+
+    return result
+
+
+def _daraja_base_url():
+    environment = os.getenv("DARAJA_ENVIRONMENT", "sandbox").strip().lower()
+    if environment == "sandbox":
+        return "https://sandbox.safaricom.co.ke"
+    if environment in {"production", "live"}:
+        return "https://api.safaricom.co.ke"
+    raise RuntimeError("DARAJA_ENVIRONMENT must be sandbox or production.")
+
+
+def _daraja_access_token(base_url, consumer, secret):
+    token_data = daraja_request(
+        base_url + "/oauth/v1/generate?grant_type=client_credentials",
+        headers={
+            "Authorization": "Basic " + base64.b64encode(
+                f"{consumer}:{secret}".encode("utf-8")
+            ).decode("ascii")
+        },
+    )
+    access_token = token_data.get("access_token")
+    if not access_token:
+        raise RuntimeError("Daraja did not return an access token.")
+    return access_token
+
+
+def _normalise_ke_phone(value):
+    phone = str(value or "").strip().replace(" ", "").replace("-", "")
+    if phone.startswith("+"):
+        phone = phone[1:]
+    if phone.startswith("0"):
+        phone = "254" + phone[1:]
+    return phone
 
 
 class MpesaSTKPushView(APIView):
-    permission_classes=[IsAuthenticated]
-    def post(self,request):
-        consumer=os.getenv("DARAJA_CONSUMER_KEY",""); secret=os.getenv("DARAJA_CONSUMER_SECRET","")
-        shortcode=os.getenv("DARAJA_SHORTCODE",""); passkey=os.getenv("DARAJA_PASSKEY","")
-        callback=os.getenv("DARAJA_CALLBACK_URL",""); environment=os.getenv("DARAJA_ENVIRONMENT","sandbox")
-        if not all([consumer,secret,shortcode,passkey,callback]):
-            return Response({"detail":"Daraja is not configured. Add sandbox credentials and a public HTTPS callback URL to backend/.env."},status=503)
-        if not settings.DEBUG and not callback.startswith("https://"):
-            return Response({"detail":"Production Daraja callback must use HTTPS."},status=400)
-        phone=str(request.data.get("phone_number","")).replace(" ","").replace("+","")
-        if phone.startswith("0"): phone="254"+phone[1:]
-        amount=request.data.get("amount")
-        idem=str(request.headers.get("Idempotency-Key") or request.data.get("idempotency_key") or "").strip()
-        if not phone.startswith("254") or len(phone)!=12 or not phone.isdigit():
-            return Response({"detail":"Enter a valid Kenyan mobile number, for example 2547XXXXXXXX."},status=400)
-        try: amount_int=int(Decimal(str(amount)))
-        except Exception: return Response({"detail":"Enter a valid payment amount."},status=400)
-        if amount_int<1 or amount_int>250000: return Response({"detail":"Amount must be between KES 1 and KES 250,000."},status=400)
-        if not idem or len(idem)>100: return Response({"detail":"A unique idempotency_key is required."},status=400)
-        existing=WalletTransaction.objects.filter(idempotency_key=idem).first()
-        if existing:
-            payment=getattr(existing,"mpesa_payment",None)
-            return Response({"reference":existing.reference,"status":existing.status,"checkout_request_id":payment.checkout_request_id if payment else None},status=200)
-        base="https://sandbox.safaricom.co.ke" if environment=="sandbox" else "https://api.safaricom.co.ke"
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        consumer = os.getenv("DARAJA_CONSUMER_KEY", "").strip()
+        secret = os.getenv("DARAJA_CONSUMER_SECRET", "").strip()
+        shortcode = os.getenv("DARAJA_SHORTCODE", "").strip()
+        passkey = os.getenv("DARAJA_PASSKEY", "").strip()
+        callback_url = os.getenv("DARAJA_CALLBACK_URL", "").strip()
+
+        if not all([consumer, secret, shortcode, passkey, callback_url]):
+            return Response(
+                {"detail": "Daraja is not configured. Check backend/.env."},
+                status=503,
+            )
+
         try:
-            token_data=daraja_request(base+"/oauth/v1/generate?grant_type=client_credentials",headers={"Authorization":"Basic "+base64.b64encode(f"{consumer}:{secret}".encode()).decode()})
-            access=token_data["access_token"]
-            timestamp=timezone.now().strftime("%Y%m%d%H%M%S")
-            password=base64.b64encode(f"{shortcode}{passkey}{timestamp}".encode()).decode()
-            payload={"BusinessShortCode":shortcode,"Password":password,"Timestamp":timestamp,
-                "TransactionType":"CustomerPayBillOnline","Amount":amount_int,"PartyA":phone,"PartyB":shortcode,
-                "PhoneNumber":phone,"CallBackURL":callback,"AccountReference":"MotoInterop",
-                "TransactionDesc":"MotoInterop wallet top-up"}
-            result=daraja_request(base+"/mpesa/stkpush/v1/processrequest",payload,{"Authorization":f"Bearer {access}","Content-Type":"application/json"})
-            if result.get("ResponseCode") not in {"0",0}:
-                return Response({"detail":result.get("ResponseDescription","Daraja rejected the STK request."),"provider_response":result},status=502)
+            base_url = _daraja_base_url()
+        except RuntimeError:
+            return Response(
+                {"detail": "DARAJA_ENVIRONMENT must be sandbox or production."},
+                status=503,
+            )
+
+        if not settings.DEBUG and not callback_url.startswith("https://"):
+            return Response(
+                {"detail": "Production Daraja callback must use HTTPS."},
+                status=400,
+            )
+
+        phone = _normalise_ke_phone(request.data.get("phone_number"))
+        if (
+            not phone.startswith("254")
+            or len(phone) != 12
+            or not phone.isdigit()
+        ):
+            return Response(
+                {
+                    "detail": (
+                        "Enter a valid Kenyan mobile number, "
+                        "for example 2547XXXXXXXX."
+                    )
+                },
+                status=400,
+            )
+
+        try:
+            amount_decimal = Decimal(str(request.data.get("amount")))
+            if not amount_decimal.is_finite():
+                raise ValueError
+            if amount_decimal != amount_decimal.to_integral_value():
+                raise ValueError
+            amount_int = int(amount_decimal)
+        except (ValueError, TypeError, ArithmeticError):
+            return Response(
+                {"detail": "Enter a valid whole-number KES amount."},
+                status=400,
+            )
+
+        if amount_int < 1 or amount_int > 250000:
+            return Response(
+                {"detail": "Amount must be between KES 1 and KES 250,000."},
+                status=400,
+            )
+
+        idempotency_key = str(
+            request.headers.get("Idempotency-Key")
+            or request.data.get("idempotency_key")
+            or ""
+        ).strip()
+
+        if not idempotency_key or len(idempotency_key) > 100:
+            return Response(
+                {"detail": "A unique idempotency_key is required."},
+                status=400,
+            )
+
+        # Replaying a key is allowed only for the same user, phone and amount.
+        existing = WalletTransaction.objects.filter(
+            idempotency_key=idempotency_key
+        ).first()
+
+        if existing:
+            if existing.user_id != request.user.id:
+                return Response(
+                    {"detail": "This idempotency key cannot be used."},
+                    status=409,
+                )
+
+            existing_payment = getattr(existing, "mpesa_payment", None)
+            if (
+                existing_payment is None
+                or existing_payment.phone_number != phone
+                or existing_payment.amount != Decimal(amount_int)
+            ):
+                return Response(
+                    {
+                        "detail": (
+                            "This idempotency key was already used "
+                            "for a different payment request."
+                        )
+                    },
+                    status=409,
+                )
+
+            return Response(
+                {
+                    "reference": existing.reference,
+                    "status": existing.status,
+                    "checkout_request_id": existing_payment.checkout_request_id,
+                },
+                status=200,
+            )
+
+        # Persist the local pending transaction before contacting Daraja.
+        # If the network outcome is ambiguous, the payment remains pending
+        # for reconciliation rather than disappearing from our records.
+        try:
             with transaction.atomic():
-                wallet=WalletTransaction.objects.create(user=request.user,transaction_type="TOPUP",amount=Decimal(amount_int),
-                    status="PENDING",provider="MPESA",idempotency_key=idem)
-                payment=MpesaPayment.objects.create(wallet_transaction=wallet,user=request.user,phone_number=phone,
-                    amount=Decimal(amount_int),merchant_request_id=result.get("MerchantRequestID",""),
-                    checkout_request_id=result.get("CheckoutRequestID",""),status="PENDING")
-            return Response({"reference":wallet.reference,"status":"PENDING","message":"STK push sent. Complete the prompt on your phone.","checkout_request_id":payment.checkout_request_id},status=202)
+                wallet = WalletTransaction.objects.create(
+                    user=request.user,
+                    transaction_type="TOPUP",
+                    amount=Decimal(amount_int),
+                    status="PENDING",
+                    provider="MPESA",
+                    idempotency_key=idempotency_key,
+                )
+                payment = MpesaPayment.objects.create(
+                    wallet_transaction=wallet,
+                    user=request.user,
+                    phone_number=phone,
+                    amount=Decimal(amount_int),
+                    status="PENDING",
+                )
+        except IntegrityError:
+            # Another request may have won the idempotency-key race.
+            existing = WalletTransaction.objects.filter(
+                idempotency_key=idempotency_key
+            ).first()
+            if existing and existing.user_id == request.user.id:
+                existing_payment = getattr(existing, "mpesa_payment", None)
+                if (
+                    existing_payment
+                    and existing_payment.phone_number == phone
+                    and existing_payment.amount == Decimal(amount_int)
+                ):
+                    return Response(
+                        {
+                            "reference": existing.reference,
+                            "status": existing.status,
+                            "checkout_request_id": (
+                                existing_payment.checkout_request_id
+                            ),
+                        },
+                        status=200,
+                    )
+            return Response(
+                {"detail": "This idempotency key cannot be used."},
+                status=409,
+            )
+
+        try:
+            access_token = _daraja_access_token(
+                base_url, consumer, secret
+            )
+            timestamp = timezone.localtime(timezone.now()).strftime("%Y%m%d%H%M%S")
+            password = base64.b64encode(
+                f"{shortcode}{passkey}{timestamp}".encode("utf-8")
+            ).decode("ascii")
+
+            payload = {
+                "BusinessShortCode": shortcode,
+                "Password": password,
+                "Timestamp": timestamp,
+                "TransactionType": "CustomerPayBillOnline",
+                "Amount": amount_int,
+                "PartyA": phone,
+                "PartyB": shortcode,
+                "PhoneNumber": phone,
+                "CallBackURL": callback_url,
+                "AccountReference": "MotoInterop",
+                "TransactionDesc": "MotoInterop wallet top-up",
+            }
+
+            result = daraja_request(
+                base_url + "/mpesa/stkpush/v1/processrequest",
+                payload,
+                {
+                    "Authorization": f"Bearer {access_token}",
+                    "Content-Type": "application/json",
+                },
+            )
+
+            if str(result.get("ResponseCode")) != "0":
+                with transaction.atomic():
+                    payment.status = "FAILED"
+                    payment.result_description = str(
+                        result.get(
+                            "ResponseDescription",
+                            "Daraja rejected the STK request.",
+                        )
+                    )[:255]
+                    payment.save(
+                        update_fields=[
+                            "status",
+                            "result_description",
+                            "updated_at",
+                        ]
+                    )
+                    wallet.status = "FAILED"
+                    wallet.save(update_fields=["status"])
+
+                return Response(
+                    {
+                        "detail": (
+                            result.get("ResponseDescription")
+                            or "Daraja rejected the STK request."
+                        )
+                    },
+                    status=502,
+                )
+
+            checkout_id = result.get("CheckoutRequestID")
+            merchant_id = result.get("MerchantRequestID")
+
+            if not checkout_id:
+                payment.status = "UNKNOWN"
+                payment.result_description = (
+                    "Daraja accepted the request but returned no checkout ID. "
+                    "Manual reconciliation is required."
+                )
+                payment.save(
+                    update_fields=[
+                        "status",
+                        "result_description",
+                        "updated_at",
+                    ]
+                )
+                return Response(
+                    {
+                        "reference": wallet.reference,
+                        "status": "UNKNOWN",
+                        "detail": (
+                            "Daraja response requires reconciliation."
+                        ),
+                    },
+                    status=502,
+                )
+
+            payment.checkout_request_id = str(checkout_id)
+            payment.merchant_request_id = str(merchant_id or "")
+            payment.status = "PENDING"
+            payment.save(
+                update_fields=[
+                    "checkout_request_id",
+                    "merchant_request_id",
+                    "status",
+                    "updated_at",
+                ]
+            )
+
+            return Response(
+                {
+                    "reference": wallet.reference,
+                    "status": "PENDING",
+                    "message": (
+                        "STK push sent. Complete the prompt on your phone."
+                    ),
+                    "checkout_request_id": payment.checkout_request_id,
+                },
+                status=202,
+            )
+
+
         except Exception as exc:
-            return Response({"detail":"Daraja request failed. Check credentials, network access and callback configuration.","provider_error":str(exc)[:240]},status=502)
+            print(
+                f"[Daraja STK diagnostic] "
+                f"{type(exc).__name__}: {str(exc)[:160]}"
+            )
+            # A timeout can occur after Daraja has accepted the request.
+            # Do not mark it failed or create another request automatically.
+            payment.status = "UNKNOWN"
+            payment.result_description = (
+                "Daraja outcome is uncertain; payment requires reconciliation."
+            )
+            payment.save(
+                update_fields=[
+                    "status",
+                    "result_description",
+                    "updated_at",
+                ]
+            )
+            return Response(
+                {
+                    "reference": wallet.reference,
+                    "status": "UNKNOWN",
+                    "detail": (
+                        "Daraja could not be reached or its response was "
+                        "uncertain. Do not submit a new payment; reconcile "
+                        "this reference first."
+                    ),
+                },
+                status=502,
+            )
+
+
 
 
 class MpesaCallbackView(APIView):
-    permission_classes=[AllowAny]
-    authentication_classes=[]
-    def post(self,request):
-        body=request.data.get("Body",{}) if isinstance(request.data,dict) else {}
-        callback=body.get("stkCallback",{}) if isinstance(body,dict) else {}
-        checkout=callback.get("CheckoutRequestID")
-        if not checkout: return Response({"ResultCode":1,"ResultDesc":"Missing CheckoutRequestID"},status=400)
-        try: payment=MpesaPayment.objects.select_related("wallet_transaction").get(checkout_request_id=checkout)
-        except MpesaPayment.DoesNotExist: return Response({"ResultCode":0,"ResultDesc":"Acknowledged"})
-        code=str(callback.get("ResultCode",""))
-        payment.callback_payload=request.data if isinstance(request.data,dict) else {}
-        payment.result_code=code
-        payment.result_description=str(callback.get("ResultDesc",""))[:255]
-        wallet=payment.wallet_transaction
-        if code=="0":
-            # Treat the callback as a notification, not sufficient proof on its own.
-            # Confirm by querying Daraja before crediting the wallet.
-            consumer=os.getenv("DARAJA_CONSUMER_KEY",""); secret=os.getenv("DARAJA_CONSUMER_SECRET","")
-            shortcode=os.getenv("DARAJA_SHORTCODE",""); passkey=os.getenv("DARAJA_PASSKEY","")
-            environment=os.getenv("DARAJA_ENVIRONMENT","sandbox")
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def _query_daraja(self, checkout_id):
+        """Independently query Daraja for an STK transaction."""
+
+        consumer = os.getenv("DARAJA_CONSUMER_KEY", "").strip()
+        secret = os.getenv("DARAJA_CONSUMER_SECRET", "").strip()
+        shortcode = os.getenv("DARAJA_SHORTCODE", "").strip()
+        passkey = os.getenv("DARAJA_PASSKEY", "").strip()
+
+        if not all([consumer, secret, shortcode, passkey]):
+            raise RuntimeError("Daraja verification is not configured.")
+
+        base_url = _daraja_base_url()
+        access_token = _daraja_access_token(
+            base_url, consumer, secret
+        )
+
+        timestamp = timezone.localtime(
+            timezone.now()
+        ).strftime("%Y%m%d%H%M%S")
+
+        password = base64.b64encode(
+            f"{shortcode}{passkey}{timestamp}".encode("utf-8")
+        ).decode("ascii")
+
+        return daraja_request(
+            base_url + "/mpesa/stkpushquery/v1/query",
+            {
+                "BusinessShortCode": shortcode,
+                "Password": password,
+                "Timestamp": timestamp,
+                "CheckoutRequestID": checkout_id,
+            },
+            {
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json",
+            },
+        )
+
+    def post(self, request):
+        payload = request.data if isinstance(request.data, dict) else {}
+
+        body = payload.get("Body", {})
+        callback = (
+            body.get("stkCallback", {})
+            if isinstance(body, dict)
+            else {}
+        )
+
+        if not isinstance(callback, dict):
+            return Response(
+                {
+                    "ResultCode": 1,
+                    "ResultDesc": "Invalid callback structure",
+                },
+                status=400,
+            )
+
+        checkout_id = callback.get("CheckoutRequestID")
+
+        if not checkout_id:
+            return Response(
+                {
+                    "ResultCode": 1,
+                    "ResultDesc": "Missing CheckoutRequestID",
+                },
+                status=400,
+            )
+
+        payment = MpesaPayment.objects.select_related(
+            "wallet_transaction"
+        ).filter(
+            checkout_request_id=checkout_id
+        ).first()
+
+        if payment is None:
+            return Response({
+                "ResultCode": 0,
+                "ResultDesc": "Acknowledged",
+            })
+
+        if payment.status in {"CONFIRMED", "FAILED"}:
+            return Response({
+                "ResultCode": 0,
+                "ResultDesc": "Already processed",
+            })
+
+        callback_code = str(callback.get("ResultCode", ""))
+        description = str(callback.get("ResultDesc", ""))[:255]
+
+        new_status = "PENDING"
+        receipt = ""
+
+        # -------------------------------------------------
+        # SUCCESS CALLBACK
+        # -------------------------------------------------
+        if callback_code == "0":
+
+            metadata = callback.get("CallbackMetadata", {})
+            items = (
+                metadata.get("Item", [])
+                if isinstance(metadata, dict)
+                else []
+            )
+
+            values = {
+                item.get("Name"): item.get("Value")
+                for item in items
+                if isinstance(item, dict) and item.get("Name")
+            }
+
             try:
-                base="https://sandbox.safaricom.co.ke" if environment=="sandbox" else "https://api.safaricom.co.ke"
-                token=daraja_request(base+"/oauth/v1/generate?grant_type=client_credentials",headers={"Authorization":"Basic "+base64.b64encode(f"{consumer}:{secret}".encode()).decode()})["access_token"]
-                timestamp=timezone.now().strftime("%Y%m%d%H%M%S")
-                password=base64.b64encode(f"{shortcode}{passkey}{timestamp}".encode()).decode()
-                query=daraja_request(base+"/mpesa/stkpushquery/v1/query",{"BusinessShortCode":shortcode,"Password":password,
-                    "Timestamp":timestamp,"CheckoutRequestID":checkout},{"Authorization":f"Bearer {token}","Content-Type":"application/json"})
-                if str(query.get("ResultCode"))=="0":
-                    metadata=callback.get("CallbackMetadata",{}).get("Item",[])
-                    values={item.get("Name"):item.get("Value") for item in metadata if isinstance(item,dict)}
-                    payment.status="CONFIRMED"; payment.mpesa_receipt_number=str(values.get("MpesaReceiptNumber",""))
-                    wallet.status="CONFIRMED"; wallet.provider_reference=payment.mpesa_receipt_number
-                else:
-                    payment.status="PENDING"; wallet.status="PENDING"
-                    payment.result_description=(str(query.get("ResultDesc","Awaiting Daraja confirmation"))[:255])
-            except Exception:
-                payment.status="UNKNOWN"; wallet.status="PENDING"
-                payment.result_description="Callback received; provider status query could not be completed."
+                callback_amount = Decimal(str(values["Amount"]))
+                callback_phone = _normalise_ke_phone(
+                    values["PhoneNumber"]
+                )
+                candidate_receipt = str(
+                    values["MpesaReceiptNumber"]
+                ).strip()
+
+                metadata_valid = (
+                    callback_amount == payment.amount
+                    and callback_phone == payment.phone_number
+                    and bool(candidate_receipt)
+                    and len(candidate_receipt) <= 40
+                    and candidate_receipt.isalnum()
+                )
+
+                if metadata_valid:
+                    receipt = candidate_receipt
+
+            except (
+                KeyError,
+                TypeError,
+                ValueError,
+                ArithmeticError,
+            ):
+                metadata_valid = False
+
+            if not metadata_valid:
+                new_status = "UNKNOWN"
+                description = (
+                    "Callback metadata did not match the stored payment."
+                )
+
+            else:
+                try:
+                    query_result = self._query_daraja(checkout_id)
+
+                    if str(query_result.get("ResultCode")) == "0":
+                        new_status = "CONFIRMED"
+                        description = str(
+                            query_result.get(
+                                "ResultDesc",
+                                "Payment verified by Daraja.",
+                            )
+                        )[:255]
+
+                    else:
+                        new_status = "PENDING"
+                        description = str(
+                            query_result.get(
+                                "ResultDesc",
+                                "Daraja has not confirmed payment yet.",
+                            )
+                        )[:255]
+
+                except Exception:
+                    new_status = "UNKNOWN"
+                    description = (
+                        "Daraja verification could not be completed."
+                    )
+
+        # -------------------------------------------------
+
+        # -------------------------------------------------
+        # FAILURE CALLBACK
+        # -------------------------------------------------
         else:
-            payment.status="FAILED"; wallet.status="FAILED"
-        payment.save()
-        wallet.save(update_fields=["status","provider_reference"])
-        NotificationMessage.objects.create(recipient=payment.user,channel="IN_APP",
-            subject="M-Pesa payment "+payment.status.lower(),
-            body=("Your wallet top-up has been confirmed." if payment.status=="CONFIRMED" else "Your M-Pesa payment status is "+payment.status.lower()+"."),
-            status="SENT")
-        return Response({"ResultCode":0,"ResultDesc":"Accepted"})
+            # A non-zero callback is not sufficient proof of final
+            # payment failure. Keep the transaction pending until
+            # an independently verified outcome is available.
+            new_status = "PENDING"
+            description = (
+                "Failure callback received; payment remains pending "
+                "until independently verified."
+            )
+            receipt = ""
+
+
+        # -------------------------------------------------
+        # ATOMIC WALLET AND PAYMENT UPDATE
+        # -------------------------------------------------
+        try:
+            with transaction.atomic():
+
+                payment = (
+                    MpesaPayment.objects
+                    .select_for_update()
+                    .select_related("wallet_transaction")
+                    .get(pk=payment.pk)
+                )
+
+                wallet = payment.wallet_transaction
+
+                if payment.status in {"CONFIRMED", "FAILED"}:
+                    return Response({
+                        "ResultCode": 0,
+                        "ResultDesc": "Already processed",
+                    })
+
+                # A confirmation must have both verified success
+                # and a valid receipt.
+                if new_status == "CONFIRMED" and not receipt:
+                    new_status = "UNKNOWN"
+                    description = (
+                        "Verified success has no valid receipt. "
+                        "Wallet was not credited."
+                    )
+
+                payment.callback_payload = payload
+                payment.result_code = callback_code
+                payment.result_description = description
+                payment.status = new_status
+
+                if new_status == "CONFIRMED":
+                    payment.mpesa_receipt_number = receipt
+
+                    wallet.status = "CONFIRMED"
+                    wallet.provider_reference = receipt
+
+                elif new_status == "FAILED":
+                    wallet.status = "FAILED"
+
+                else:
+                    # Pending and unknown transactions never
+                    # contribute to the wallet balance.
+                    wallet.status = "PENDING"
+
+                payment.save(
+                    update_fields=[
+                        "callback_payload",
+                        "result_code",
+                        "result_description",
+                        "status",
+                        "mpesa_receipt_number",
+                        "updated_at",
+                    ]
+                )
+
+                wallet.save(
+                    update_fields=[
+                        "status",
+                        "provider_reference",
+                    ]
+                )
+
+                # Notifications are deduplicated.
+                if new_status in {"CONFIRMED", "FAILED"}:
+                    NotificationMessage.objects.get_or_create(
+                        deduplication_key=(
+                            f"mpesa:{checkout_id}:{new_status.lower()}"
+                        ),
+                        defaults={
+                            "recipient": payment.user,
+                            "channel": "IN_APP",
+                            "subject": (
+                                f"M-Pesa payment {new_status.lower()}"
+                            ),
+                            "body": (
+                                "Your wallet top-up has been confirmed."
+                                if new_status == "CONFIRMED"
+                                else "Your M-Pesa payment failed."
+                            ),
+                            "status": "SENT",
+                        },
+                    )
+
+        except IntegrityError:
+            # A duplicate receipt or another database constraint
+            # must never result in a partial wallet credit.
+            return Response({
+                "ResultCode": 0,
+                "ResultDesc": (
+                    "Payment requires reconciliation; "
+                    "wallet not credited."
+                ),
+            })
+
+        return Response({
+            "ResultCode": 0,
+            "ResultDesc": "Accepted",
+        })
+
+class TripRatingView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, booking_id):
+        try:
+            booking = MobilityBooking.objects.get(pk=booking_id, customer=request.user)
+        except MobilityBooking.DoesNotExist:
+            return Response({"detail": "Completed journey not found."}, status=404)
+        if booking.status != "COMPLETED":
+            return Response({"detail": "Only completed journeys can be rated."}, status=400)
+        try:
+            score = int(request.data.get("score"))
+        except (TypeError, ValueError):
+            return Response({"detail": "Choose a rating from 1 to 5 stars."}, status=400)
+        if score < 1 or score > 5:
+            return Response({"detail": "Choose a rating from 1 to 5 stars."}, status=400)
+        if TripRating.objects.filter(booking=booking).exists():
+            return Response({"detail": "This journey has already been rated."}, status=409)
+        item = TripRating.objects.create(
+            booking=booking,
+            customer=request.user,
+            score=score,
+            feedback=str(request.data.get("feedback") or "")[:1000],
+        )
+        return Response({"id": item.id, "score": item.score, "created_at": item.created_at}, status=201)
 
 
 class WalletView(APIView):
-    permission_classes=[IsAuthenticated]
-    def get(self,request):
-        rows=WalletTransaction.objects.filter(user=request.user).order_by("-created_at")[:100]
-        balance=sum((x.amount if x.transaction_type in ["TOPUP","REFUND"] else -x.amount for x in rows if x.status=="CONFIRMED"),Decimal("0.00"))
-        return Response({"currency":"KES","balance":balance,"transactions":[{"reference":x.reference,"type":x.transaction_type,"amount":x.amount,"status":x.status,"provider":x.provider,"created_at":x.created_at} for x in rows]})
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from django.db.models import Case, DecimalField, F, Sum, Value, When
+        from django.db.models.functions import Coalesce
+
+        money_field = DecimalField(max_digits=14, decimal_places=2)
+
+        # Calculate the balance from every confirmed transaction.
+        # Keep the 100-row limit only for the displayed transaction history.
+        balance = WalletTransaction.objects.filter(
+            user=request.user,
+            status="CONFIRMED",
+        ).aggregate(
+            total=Coalesce(
+                Sum(
+                    Case(
+                        When(
+                            transaction_type__in=["TOPUP", "REFUND"],
+                            then=F("amount"),
+                        ),
+                        When(
+                            transaction_type__in=["PAYMENT", "PAYOUT"],
+                            then=-F("amount"),
+                        ),
+                        default=Value(Decimal("0.00")),
+                        output_field=money_field,
+                    )
+                ),
+                Value(Decimal("0.00")),
+                output_field=money_field,
+            )
+        )["total"]
+
+        rows = WalletTransaction.objects.filter(
+            user=request.user
+        ).order_by("-created_at")[:100]
+
+        transactions = [
+            {
+                "reference": item.reference,
+                "type": item.transaction_type,
+                "amount": item.amount,
+                "status": item.status,
+                "provider": item.provider,
+                "created_at": item.created_at,
+            }
+            for item in rows
+        ]
+
+        return Response({
+            "currency": "KES",
+            "balance": balance,
+            "transactions": transactions,
+        })
 
 
 from .ecosystem_models import MarketplaceListing, FinanceOffer, FinanceApplication, BatteryPassport, ServiceRecord
@@ -580,5 +1812,3 @@ class MobilityAdminReviewView(APIView):
             obj.is_verified=action=="APPROVE"; obj.is_active=action=="APPROVE"; obj.save(update_fields=["is_verified","is_active"])
         else: return Response({"detail":"Unsupported review type."},status=400)
         return Response({"id":obj.id,"kind":kind,"action":action})
-
-

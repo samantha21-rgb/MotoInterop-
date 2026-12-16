@@ -3,6 +3,12 @@ import csv
 import hashlib
 import io
 
+import json
+import os
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -47,6 +53,48 @@ from .compatibility import run_compatibility
 
 
 User = get_user_model()
+
+def verify_turnstile(token, remote_ip=None):
+    """
+    Verify a Cloudflare Turnstile token with Cloudflare.
+    Fail closed if configuration or verification is unavailable.
+    """
+    secret = os.getenv("TURNSTILE_SECRET_KEY", "").strip()
+    expected_hostname = os.getenv(
+        "TURNSTILE_EXPECTED_HOSTNAME", ""
+    ).strip()
+
+    if not secret or not expected_hostname or not token:
+        return False
+
+    try:
+        payload = {
+            "secret": secret,
+            "response": token,
+        }
+
+        if remote_ip:
+            payload["remoteip"] = remote_ip
+
+        request = Request(
+            "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+            data=urlencode(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded"
+            },
+            method="POST",
+        )
+
+        with urlopen(request, timeout=10) as response:
+            result = json.loads(response.read().decode("utf-8"))
+
+        return (
+            result.get("success") is True
+            and result.get("hostname") == expected_hostname
+        )
+
+    except Exception:
+        return False
 
 MAX_DATASET_SIZE = 20 * 1024 * 1024
 MAX_DATASET_ROWS = 500_000
@@ -125,6 +173,23 @@ class RegisterView(APIView):
     throttle_scope = "register"
 
     def post(self, request):
+                # Cloudflare Turnstile verification
+        captcha_token = request.data.get("captcha_token", "")
+
+        if not isinstance(captcha_token, str) or not captcha_token.strip():
+            return Response(
+                {"detail": "Please complete the security verification."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not verify_turnstile(
+            captcha_token,
+            request.META.get("REMOTE_ADDR"),
+        ):
+            return Response(
+                {"detail": "Security verification failed. Please try again."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         username = request.data.get("username", "")
         password = request.data.get("password", "")
         email = request.data.get("email", "")
@@ -259,6 +324,9 @@ class WorkspaceMembersView(APIView):
                 "user_id": workspace.owner_id,
                 "username": workspace.owner.username,
                 "role": "OWNER",
+                "department": "Workspace ownership",
+                "phone_number": getattr(getattr(workspace.owner, "motointerop_account", None), "phone_number", ""),
+                "organisation_name": getattr(getattr(workspace.owner, "motointerop_account", None), "organisation_name", ""),
             }
         ]
 
@@ -269,6 +337,19 @@ class WorkspaceMembersView(APIView):
                 "user_id": membership.user_id,
                 "username": membership.user.username,
                 "role": membership.role,
+                "department": (
+                    membership.user.motointerop_account.get_role_display()
+                    if hasattr(membership.user, "motointerop_account")
+                    else membership.role.replace("_", " ").title()
+                ),
+                "phone_number": (
+                    membership.user.motointerop_account.phone_number
+                    if hasattr(membership.user, "motointerop_account") else ""
+                ),
+                "organisation_name": (
+                    membership.user.motointerop_account.organisation_name
+                    if hasattr(membership.user, "motointerop_account") else ""
+                ),
             }
             for membership in memberships
         ])

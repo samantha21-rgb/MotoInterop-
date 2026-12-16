@@ -1,0 +1,17 @@
+MOTOINTEROP PRESENTATION NAVIGATION
+
+After signing in with the Super Administrator account:
+- Public landing page: /home
+- Registration page: /register
+- 43 stakeholder workspaces: /ecosystem
+- Super Administrator centre: /admin
+
+The Super Administrator sidebar now includes links to the landing page,
+registration page and the 43-workspace directory.
+
+Database note:
+- The ZIP includes a database backup containing the existing Django superuser
+  account "Samantha".
+- First setup restores it only if backend/db.sqlite3 does not already exist.
+- The original password is not stored in plaintext. If needed, reset it with
+  `python manage.py changepassword Samantha` from the backend directory.

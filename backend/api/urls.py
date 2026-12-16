@@ -4,7 +4,7 @@ from rest_framework_simplejwt.views import TokenObtainPairView,TokenRefreshView
 from .views import *
 from .views_extra import ProtocolSimulationView,ComplianceEvidenceView,CatalogueSchemaView
 from .views import WorkspaceMembersView
-from .views_mobility import (MobilityOverviewView, StationListCreateView, DriverProfileView, BookingListCreateView, BookingActionView, DriverLocationView, BookingLocationView, OTPRequestView, OTPVerifyView, SupportTicketView, NotificationListView, WalletView, MpesaSTKPushView, MpesaCallbackView, MarketplaceView, FinanceOffersView, FinanceApplicationsView, BatteryPassportView, ServiceRecordsView, NotificationPreferencesView, MobilityAdminOverviewView, MobilityAdminReviewView)
+from .views_mobility import (MobilityOverviewView, StationListCreateView, DriverProfileView, BookingListCreateView, BookingActionView, DriverLocationView, BookingLocationView, OTPRequestView, OTPVerifyView, SupportTicketView, NotificationListView, WalletView, MpesaSTKPushView, MpesaCallbackView, TripRatingView, MarketplaceView, FinanceOffersView, FinanceApplicationsView, BatteryPassportView, ServiceRecordsView, NotificationPreferencesView, MobilityAdminOverviewView, MobilityAdminReviewView)
 
 router=DefaultRouter()
 router.register("profiles",ProfileViewSet,basename="profiles")
@@ -17,6 +17,7 @@ urlpatterns=[
  path("mobility/bookings/",BookingListCreateView.as_view()),
  path("mobility/bookings/<int:booking_id>/<str:action>/",BookingActionView.as_view()),
  path("mobility/bookings/<int:booking_id>/location/",BookingLocationView.as_view()),
+ path("mobility/bookings/<int:booking_id>/rating/",TripRatingView.as_view()),
  path("mobility/bookings/<int:booking_id>/location-ping/",DriverLocationView.as_view()),
  path("mobility/otp/request/",OTPRequestView.as_view()),
  path("mobility/otp/verify/",OTPVerifyView.as_view()),
