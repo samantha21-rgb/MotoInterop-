@@ -1635,143 +1635,303 @@ function PublicHome() {
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
   const [activeDemo, setActiveDemo] = useState("mobility");
-  const go = (path) => { setMenuOpen(false); navigate(path); };
+  const go = (path) => {
+    setMenuOpen(false);
+    navigate(path);
+  };
 
   const pillars = [
-    { key: "mobility", n: "01", title: "Ride & Earn", tag: "PASSENGERS · RIDERS", text: "Discover electric rides, manage journeys and connect with mobility providers.", image: "/images/assets/MotoInterop-Cinematic-Electric-Motorcycle.png", alt: "Electric motorcycle for everyday mobility", action: () => go("/register") },
-    { key: "market", n: "02", title: "Buy & Own", tag: "MOTORCYCLE MARKETPLACE", text: "Explore electric motorcycles, compare specifications and shop through participating dealers.", image: "/images/assets/Electric Mobility Charging Ecosystem.png", alt: "Electric mobility and motorcycle ecosystem", action: () => go("/marketplace") },
-    { key: "energy", n: "03", title: "Power Mobility", tag: "CHARGING · SWAPPING", text: "Connect with charging, battery-swapping and energy infrastructure.", image: "/images/assets/Electric Motorcycle Battery Swap System.png", alt: "Electric motorcycle battery swapping infrastructure", action: () => go("/stations") },
-    { key: "finance", n: "04", title: "Finance Your Bike", tag: "MULTI-LENDER FINANCING", text: "Explore financing options and compare offers from participating providers.", image: "/images/assets/Futuristic Electric Mobility Hub.png", alt: "Electric mobility hub", action: () => go("/finance") },
-    { key: "build", n: "05", title: "Build & Supply", tag: "MANUFACTURERS · PARTNERS", text: "Connect manufacturers, suppliers, dealers and fleet businesses across the value chain.", image: "/images/assets/Lime-Accented Electric Motorcycle Exploded View.png", alt: "Electric motorcycle engineering components", action: () => go("/register") },
-    { key: "service", n: "06", title: "Maintain & Improve", tag: "SERVICE · ENGINEERING", text: "Find service support and bring technical information into evidence-led workflows.", image: "/images/assets/MotoInterop Lab Test Bench.png", alt: "Electric mobility engineering test bench", action: () => go("/register") },
+    {
+      key: "mobility", n: "01", title: "Move people",
+      tag: "RIDERS · PASSENGERS · FLEETS",
+      text: "Plan journeys, access mobility services and keep the rider experience connected.",
+      image: "/images/assets/MotoInterop-Cinematic-Electric-Motorcycle.png",
+      alt: "Electric motorcycle representing connected rider and passenger mobility",
+      action: () => go("/register")
+    },
+    {
+      key: "market", n: "02", title: "Own electric",
+      tag: "MARKETPLACE · DEALERS",
+      text: "Discover electric motorcycles, compare technical specifications and connect with dealers.",
+      image: "/images/assets/Electric Mobility Charging Ecosystem.png",
+      alt: "Electric motorcycle and charging ecosystem",
+      action: () => go("/marketplace")
+    },
+    {
+      key: "energy", n: "03", title: "Keep energy moving",
+      tag: "BATTERIES · SWAP NETWORK",
+      text: "Bring battery information, swapping infrastructure and station operations into view.",
+      image: "/images/assets/Electric Motorcycle Battery Swap System.png",
+      alt: "Electric motorcycle battery swapping infrastructure",
+      action: () => go("/stations")
+    },
+    {
+      key: "finance", n: "04", title: "Unlock ownership",
+      tag: "FINANCE · LENDERS",
+      text: "Explore financing pathways and compare terms from participating providers.",
+      image: "/images/assets/Futuristic Electric Mobility Hub.png",
+      alt: "Electric mobility hub and infrastructure",
+      action: () => go("/finance")
+    },
+    {
+      key: "build", n: "05", title: "Build the network",
+      tag: "MANUFACTURERS · SUPPLIERS",
+      text: "Connect the businesses and components that make electric mobility possible.",
+      image: "/images/assets/Lime-Accented Electric Motorcycle Exploded View.png",
+      alt: "Exploded technical view of electric motorcycle components",
+      action: () => go("/register")
+    },
+    {
+      key: "service", n: "06", title: "Engineer confidence",
+      tag: "SERVICE · TESTING · EVIDENCE",
+      text: "Support maintenance and evidence-led engineering across the vehicle lifecycle.",
+      image: "/images/assets/MotoInterop Lab Test Bench.png",
+      alt: "Electric mobility engineering and battery test bench",
+      action: () => go("/register")
+    }
   ];
 
-  const demoCopy = {
-    mobility: { title: "Move with more connection.", body: "Explore passenger and rider journeys, service discovery and mobility tools designed to work together." },
-    market: { title: "Find the right electric motorcycle.", body: "Browse participating dealers, compare motorcycle details and continue to checkout or financing." },
-    energy: { title: "See the energy network.", body: "Discover charging and swapping infrastructure and the operational systems that support electric mobility." },
-    finance: { title: "Compare before you commit.", body: "Explore a multi-provider financing journey with transparent rates, fees, deposits and repayment terms." },
+  const journeys = {
+    mobility: {
+      eyebrow: "01 / THE RIDER JOURNEY",
+      title: "A better ride is a connected experience.",
+      body: "Bring discovery, journey planning, service access and support into one coherent mobility experience.",
+      steps: ["Rider", "Journey", "Service", "Support"],
+      detail: "Mobility services · trip information · support",
+      destination: "/register"
+    },
+    market: {
+      eyebrow: "02 / THE OWNERSHIP JOURNEY",
+      title: "From first look to electric ownership.",
+      body: "Explore participating motorcycles, compare specifications, connect with dealers and review financing pathways.",
+      steps: ["Discover", "Compare", "Dealer", "Own"],
+      detail: "Products · specifications · dealer connections",
+      destination: "/marketplace"
+    },
+    energy: {
+      eyebrow: "03 / THE ENERGY JOURNEY",
+      title: "Keep vehicles, batteries and stations in sync.",
+      body: "Connect battery information with charging and swapping infrastructure and the operators who keep it moving.",
+      steps: ["Vehicle", "Battery", "Station", "Energy"],
+      detail: "Battery lifecycle · station operations · compatibility",
+      destination: "/stations"
+    },
+    finance: {
+      eyebrow: "04 / THE FINANCING JOURNEY",
+      title: "Make the route to ownership clearer.",
+      body: "Explore participating finance providers, understand offer terms and follow an application journey.",
+      steps: ["Applicant", "Offer", "Review", "Decision"],
+      detail: "Lender options · terms · application progress",
+      destination: "/finance"
+    }
   };
-  const demo = demoCopy[activeDemo];
+  const journey = journeys[activeDemo];
 
   return (
-    <div className="public-site public-site-v2">
-      <header className="public-nav">
-        <a className="public-brand" href="#top" onClick={(e) => { e.preventDefault(); window.scrollTo({ top: 0, behavior: "smooth" }); }} aria-label="MotoInterop home">
+    <div className="public-site public-site-v2 mi-redesign">
+      <header className="public-nav mi-nav">
+        <a className="public-brand" href="#top"
+          onClick={(e) => { e.preventDefault(); window.scrollTo({ top: 0, behavior: "smooth" }); }}
+          aria-label="MotoInterop home">
           <span className="public-brand-mark">M</span>
-          <span className="public-brand-copy"><b>MOTO<span>INTEROP</span></b><small>ELECTRIC MOBILITY ECOSYSTEM</small></span>
+          <span className="public-brand-copy">
+            <b>MOTO<span>INTEROP</span></b>
+            <small>CONNECTED ELECTRIC MOBILITY</small>
+          </span>
         </a>
-        <button className="public-menu-toggle" type="button" aria-label="Toggle navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen(v => !v)}>{menuOpen ? <X/> : <Menu/>}</button>
+        <button className="public-menu-toggle" type="button"
+          aria-label={menuOpen ? "Close navigation" : "Open navigation"}
+          aria-expanded={menuOpen} onClick={() => setMenuOpen(v => !v)}>
+          {menuOpen ? <X/> : <Menu/>}
+        </button>
         <nav className={menuOpen ? "public-nav-links is-open" : "public-nav-links"} aria-label="Main navigation">
-          <a href="#top" onClick={() => setMenuOpen(false)}>Home</a>
           <a href="#ecosystem" onClick={() => setMenuOpen(false)}>Ecosystem</a>
+          <a href="#interoperability" onClick={() => setMenuOpen(false)}>Interoperability</a>
+          <a href="#journeys" onClick={() => setMenuOpen(false)}>How it works</a>
           <button className="public-nav-plain" onClick={() => go("/marketplace")}>Marketplace</button>
-          <button className="public-nav-plain" onClick={() => go("/finance")}>Financing</button>
-          <a href="#partners" onClick={() => setMenuOpen(false)}>For partners</a>
-          <a href="#how-it-works" onClick={() => setMenuOpen(false)}>Resources</a>
-          <button className="public-nav-login" onClick={() => go("/login")}>Log in</button>
-          <button className="public-nav-join" onClick={() => go("/register")}>Create account <ArrowUpRight size={15}/></button>
+          <button className="public-nav-login" onClick={() => go("/login")}>Sign in</button>
+          <button className="public-nav-join" onClick={() => go("/register")}>Join the network <ArrowUpRight size={15}/></button>
         </nav>
       </header>
 
       <main id="top">
-        <section className="public-hero">
-          <div className="public-hero-backdrop" aria-hidden="true" />
-          <div className="public-hero-inner">
-            <div className="public-hero-copy">
-              <div className="public-kicker"><i/> KENYA'S INTEGRATED E-MOBILITY PLATFORM</div>
-              <h1>Ride. Power. Build.<br/>Finance.<br/><em>All in One Ecosystem.</em></h1>
-              <p>MotoInterop connects riders, passengers, manufacturers, financiers, service providers and energy partners to power a cleaner, smarter and more inclusive mobility future.</p>
-              <div className="public-hero-actions">
-                <button className="public-button-primary" onClick={() => go("/register")}>Get started <ArrowUpRight size={17}/></button>
-                <a className="public-text-link" href="#how-it-works"><span className="public-play-icon">▶</span> Watch how it works</a>
+        <section className="mi-hero">
+          <div className="mi-hero-image" aria-hidden="true">
+            <img src="/images/assets/MotoInterop-Cinematic-Electric-Motorcycle.png"
+              alt="" fetchPriority="high"/>
+          </div>
+          <div className="mi-hero-shade" aria-hidden="true"/>
+          <div className="mi-hero-grid">
+            <div className="mi-hero-copy">
+              <div className="mi-eyebrow"><span/> KENYA-BORN. BUILT FOR CONNECTED MOBILITY.</div>
+              <h1>Electric mobility<br/>works better <em>together.</em></h1>
+              <p className="mi-hero-lede">
+                The platform connecting riders, vehicles, batteries, energy networks,
+                businesses and the engineering behind every journey.
+              </p>
+              <div className="mi-hero-actions">
+                <button className="mi-button-primary" onClick={() => go("/register")}>
+                  Enter the ecosystem <ArrowUpRight size={17}/>
+                </button>
+                <a className="mi-button-quiet" href="#ecosystem">
+                  Explore what connects <span>↓</span>
+                </a>
               </div>
-              <div className="public-trust-row">
-                <span><ShieldCheck size={14}/> Trusted platform concept</span>
-                <span><ShieldCheck size={14}/> Secure account access</span>
-                <span><Activity size={14}/> Connected workflows</span>
+              <div className="mi-hero-footnote">
+                <span><i/> MOBILITY</span><span>ENERGY</span><span>ENGINEERING</span><span>FINANCE</span>
               </div>
             </div>
-            <div className="public-hero-visual">
-              <img src="/images/assets/MotoInterop-Cinematic-Electric-Motorcycle.png" alt="Electric motorcycle and rider in an urban setting" />
-              <div className="public-visual-tag"><span className="public-live-dot"/> ELECTRIC MOBILITY · BUILT TO CONNECT</div>
-              <div className="public-floating-stack">
-                <button className={activeDemo === "mobility" ? "public-float-card selected" : "public-float-card"} onClick={() => setActiveDemo("mobility")}><span className="public-float-icon">↗</span><span><b>Electric Mobility</b><small>Ride, services & fleet</small></span></button>
-                <button className={activeDemo === "energy" ? "public-float-card selected" : "public-float-card"} onClick={() => setActiveDemo("energy")}><span className="public-float-icon">ϟ</span><span><b>Energy & Infrastructure</b><small>Charging & swapping</small></span></button>
-                <button className={activeDemo === "finance" ? "public-float-card selected" : "public-float-card"} onClick={() => setActiveDemo("finance")}><span className="public-float-icon">▤</span><span><b>Finance & Loans</b><small>Compare financing offers</small></span></button>
-                <button className={activeDemo === "market" ? "public-float-card selected" : "public-float-card"} onClick={() => setActiveDemo("market")}><span className="public-float-icon">▣</span><span><b>Marketplace</b><small>Buy electric motorcycles</small></span></button>
+            <div className="mi-hero-side">
+              <div className="mi-image-caption">
+                <span className="mi-caption-index">01 — THE CONNECTED VEHICLE</span>
+                <span className="mi-caption-line"/>
+                <span>One ecosystem. Many moving parts.</span>
+              </div>
+              <div className="mi-hero-data">
+                <div><span>PLATFORM MODEL</span><b>Interoperable</b></div>
+                <div><span>BUILT AROUND</span><b>People + systems</b></div>
               </div>
             </div>
           </div>
-          <div className="public-hero-bottom"><span>KENYA-FIRST · BUILT FOR GLOBAL CONNECTION</span><span>PEOPLE · MACHINES · ENERGY · INTELLIGENCE</span></div>
-        </section>
-
-        <section className="public-proof-strip" aria-label="MotoInterop platform scope">
-          <div><b>43</b><span>Stakeholder workspace concepts</span></div>
-          <div><b>One</b><span>Connected mobility ecosystem</span></div>
-          <div><b>Multi-lender</b><span>Financing marketplace model</span></div>
-          <div><b>End-to-end</b><span>Mobility and battery lifecycle</span></div>
-          <p>Platform scope and planned capabilities; not a statement of live user or transaction volumes.</p>
-        </section>
-
-        <section className="public-ecosystem" id="ecosystem">
-          <div className="public-section-heading">
-            <div><div className="public-section-label">THE MOTOINTEROP ECOSYSTEM</div><h2>A connected mobility<br/><em>ecosystem for everyone.</em></h2></div>
-            <p>Multiple solutions. One integrated platform. Driving sustainable and inclusive mobility.</p>
+          <div className="mi-hero-bottom">
+            <span>01 / A CONNECTED MOBILITY INFRASTRUCTURE</span>
+            <a href="#ecosystem">SCROLL TO EXPLORE <span>↓</span></a>
           </div>
-          <div className="public-pillar-grid">{pillars.map((item) => <article className="public-pillar-card" key={item.n}>
-            <button className="public-pillar-hit" onClick={item.action} aria-label={`Explore ${item.title}`}>
-              <div className="public-pillar-image"><img src={item.image} alt={item.alt} loading="lazy"/><span>{item.n}</span></div>
-              <div className="public-pillar-copy"><small>{item.tag}</small><h3>{item.title}</h3><p>{item.text}</p><b>Explore <ArrowUpRight size={14}/></b></div>
+        </section>
+
+        <section className="mi-manifesto">
+          <div className="mi-section-index">THE IDEA</div>
+          <div className="mi-manifesto-main">
+            <h2>A motorcycle is only<br/>the beginning<span>.</span></h2>
+            <div className="mi-manifesto-copy">
+              <p>Electric mobility is an ecosystem: the rider, the machine, the battery, the station, the technician, the financier and the systems that let them work together.</p>
+              <p><strong>MotoInterop connects those moving parts</strong> through shared services and evidence-led engineering infrastructure — designed to make the ecosystem easier to navigate and operate.</p>
+            </div>
+          </div>
+          <div className="mi-manifesto-rule"><span>FROM INDIVIDUAL SOLUTIONS</span><i/><span>TO CONNECTED EXPERIENCES</span></div>
+        </section>
+
+        <section className="mi-ecosystem" id="ecosystem">
+          <div className="mi-section-topline"><span>02 / THE ECOSYSTEM</span><span>EXPLORE THE SIX PILLARS</span></div>
+          <div className="mi-section-heading">
+            <h2>One network.<br/><em>Six connected capabilities.</em></h2>
+            <p>Move through the ecosystem by what you need to do — and discover the people, services and infrastructure that make it possible.</p>
+          </div>
+          <div className="mi-pillar-grid">
+            {pillars.map((item) => (
+              <article className="mi-pillar" key={item.key}>
+                <button type="button" className="mi-pillar-action" onClick={item.action}
+                  aria-label={`Explore ${item.title}`}>
+                  <div className="mi-pillar-media">
+                    <img src={item.image} alt={item.alt} loading="lazy"/>
+                    <span className="mi-pillar-number">{item.n}</span>
+                    <span className="mi-pillar-arrow"><ArrowUpRight size={19}/></span>
+                  </div>
+                  <div className="mi-pillar-content">
+                    <span className="mi-pillar-tag">{item.tag}</span>
+                    <h3>{item.title}</h3>
+                    <p>{item.text}</p>
+                    <span className="mi-pillar-link">Explore capability <ArrowUpRight size={13}/></span>
+                  </div>
+                </button>
+              </article>
+            ))}
+          </div>
+        </section>
+
+        <section className="mi-journeys" id="journeys">
+          <div className="mi-journey-copy">
+            <div className="mi-section-index">03 / SEE THE CONNECTIONS</div>
+            <div className="mi-journey-kicker">{journey.eyebrow}</div>
+            <h2>{journey.title}</h2>
+            <p>{journey.body}</p>
+            <div className="mi-journey-tabs" role="tablist" aria-label="Choose an ecosystem journey">
+              <button type="button" role="tab" aria-selected={activeDemo === "mobility"}
+                className={activeDemo === "mobility" ? "active" : ""}
+                onClick={() => setActiveDemo("mobility")}>Ride</button>
+              <button type="button" role="tab" aria-selected={activeDemo === "market"}
+                className={activeDemo === "market" ? "active" : ""}
+                onClick={() => setActiveDemo("market")}>Own</button>
+              <button type="button" role="tab" aria-selected={activeDemo === "energy"}
+                className={activeDemo === "energy" ? "active" : ""}
+                onClick={() => setActiveDemo("energy")}>Power</button>
+              <button type="button" role="tab" aria-selected={activeDemo === "finance"}
+                className={activeDemo === "finance" ? "active" : ""}
+                onClick={() => setActiveDemo("finance")}>Finance</button>
+            </div>
+            <button className="mi-button-dark" onClick={() => go(journey.destination)}>
+              Explore this pathway <ArrowUpRight size={16}/>
             </button>
-          </article>)}</div>
-        </section>
-
-        <section className="public-demo-section" id="how-it-works">
-          <div className="public-demo-copy">
-            <div className="public-section-label">EXPLORE THE ECOSYSTEM</div>
-            <h2>{demo.title}</h2>
-            <p>{demo.body}</p>
-            <div className="public-demo-tabs" role="tablist" aria-label="Explore ecosystem demonstrations">
-              <button role="tab" aria-selected={activeDemo === "mobility"} className={activeDemo === "mobility" ? "active" : ""} onClick={() => setActiveDemo("mobility")}>Ride & earn</button>
-              <button role="tab" aria-selected={activeDemo === "market"} className={activeDemo === "market" ? "active" : ""} onClick={() => setActiveDemo("market")}>Buy a bike</button>
-              <button role="tab" aria-selected={activeDemo === "energy"} className={activeDemo === "energy" ? "active" : ""} onClick={() => setActiveDemo("energy")}>Power mobility</button>
-              <button role="tab" aria-selected={activeDemo === "finance"} className={activeDemo === "finance" ? "active" : ""} onClick={() => setActiveDemo("finance")}>Get financing</button>
+          </div>
+          <div className="mi-journey-visual" aria-live="polite">
+            <div className="mi-journey-visual-top">
+              <span>MOTOINTEROP / SYSTEM VIEW</span><span>PATHWAY 0{["mobility","market","energy","finance"].indexOf(activeDemo)+1}</span>
             </div>
-            <button className="public-button-primary" onClick={() => go(activeDemo === "market" ? "/marketplace" : activeDemo === "finance" ? "/finance" : "/register")}>Explore this experience <ArrowUpRight size={17}/></button>
-          </div>
-          <div className="public-demo-visual">
-            <div className="public-demo-orbit"><span/><span/><span/></div>
-            <div className="public-demo-panel">
-              <div className="public-demo-panel-top"><span>ECOSYSTEM PREVIEW</span><i>INTERACTIVE</i></div>
-              <div className="public-demo-panel-title">{demo.title}</div>
-              <div className="public-demo-flow"><span>People</span><b>→</b><span>Services</span><b>→</b><span>Mobility</span></div>
-              <div className="public-demo-panel-foot"><Activity size={15}/> Explore the selected pathway above</div>
+            <div className="mi-journey-map">
+              <div className="mi-map-orbit mi-orbit-one"/><div className="mi-map-orbit mi-orbit-two"/>
+              <div className="mi-map-core"><span className="mi-core-mark">M</span><b>CONNECTED<br/>MOBILITY</b><small>INTEROPERABILITY LAYER</small></div>
+              {journey.steps.map((step, index) => (
+                <div className={`mi-map-node mi-node-${index+1}`} key={`${activeDemo}-${step}`}>
+                  <i>{String(index+1).padStart(2,"0")}</i><b>{step}</b>
+                </div>
+              ))}
+              <svg className="mi-map-lines" viewBox="0 0 600 380" preserveAspectRatio="none" aria-hidden="true">
+                <path d="M300 190 L105 82 M300 190 L495 82 M300 190 L105 298 M300 190 L495 298"/>
+              </svg>
             </div>
+            <div className="mi-journey-visual-foot"><span><i/> {journey.detail}</span><span>ILLUSTRATIVE SERVICE FLOW</span></div>
           </div>
         </section>
 
-        <section className="public-how">
-          <div className="public-section-label">HOW MOTOINTEROP WORKS</div>
-          <div className="public-how-steps">
-            <div><span>01</span><i>♙</i><b>Create an account</b><small>Join the ecosystem in minutes.</small></div>
-            <b className="public-how-arrow">→</b>
-            <div><span>02</span><i>⌕</i><b>Choose your service</b><small>Ride, buy, finance or build.</small></div>
-            <b className="public-how-arrow">→</b>
-            <div><span>03</span><i>▣</i><b>Transact securely</b><small>Use available payment and partner workflows.</small></div>
-            <b className="public-how-arrow">→</b>
-            <div><span>04</span><i>⌁</i><b>Track in one place</b><small>Follow orders, journeys and applications.</small></div>
+        <section className="mi-interoperability" id="interoperability">
+          <div className="mi-interoperability-image">
+            <img src="/images/assets/MotoInterop Lab Test Bench.png"
+              alt="Engineering test bench for battery and vehicle interoperability" loading="lazy"/>
+            <div className="mi-image-stamp"><span>ENGINEERING / 04</span><b>TEST.<br/>VERIFY.<br/>CONNECT.</b></div>
+          </div>
+          <div className="mi-interoperability-copy">
+            <div className="mi-section-index">04 / THE INTEROPERABILITY LAYER</div>
+            <h2>Compatibility should be <em>understood.</em><br/>Not assumed.</h2>
+            <p>Behind a connected mobility experience is the engineering work: component profiles, interface requirements, battery information, compatibility checks and traceable evidence.</p>
+            <ul>
+              <li><ShieldCheck size={17}/><span><b>Evidence-led decisions</b><small>Structured technical information and review workflows.</small></span></li>
+              <li><Boxes size={17}/><span><b>Connected components</b><small>Bring vehicles, batteries and infrastructure into view.</small></span></li>
+              <li><Activity size={17}/><span><b>Traceable processes</b><small>Keep engineering and operational decisions accountable.</small></span></li>
+            </ul>
+            <button className="mi-button-dark" onClick={() => go("/lab")}>Explore the engineering lab <ArrowUpRight size={16}/></button>
           </div>
         </section>
 
-        <section className="public-interop-band" id="partners">
-          <div className="public-interop-image"><img src="/images/assets/MotoInterop Lab Test Bench.png" alt="MotoInterop engineering and battery testing workspace" loading="lazy"/><span>ENGINEERING · TESTING · EVIDENCE</span></div>
-          <div className="public-interop-copy"><div className="public-section-label">FOR THE PEOPLE BUILDING THE NETWORK</div><h2>One platform. Many ways to move forward.</h2><p>Bring manufacturers, dealers, financiers, service teams, infrastructure operators and engineers into a connected mobility ecosystem.</p><ul><li><ShieldCheck size={17}/> Role-based workspace access</li><li><Boxes size={17}/> Connected products and partner services</li><li><Activity size={17}/> Traceable operational workflows</li></ul><button className="public-button-primary" onClick={() => go("/register")}>Become an ecosystem partner <ArrowUpRight size={17}/></button></div>
+        <section className="mi-partners">
+          <div className="mi-section-topline"><span>05 / WHO MOVES THE NETWORK</span><span>BUILT FOR THE WHOLE VALUE CHAIN</span></div>
+          <div className="mi-partners-grid">
+            <div><span>01</span><h3>People who ride</h3><p>Passengers, riders and drivers accessing electric mobility services.</p></div>
+            <div><span>02</span><h3>Businesses that operate</h3><p>Dealers, fleets, station operators, service teams and financiers.</p></div>
+            <div><span>03</span><h3>Teams that build</h3><p>Manufacturers, suppliers, engineers, researchers and regulators.</p></div>
+          </div>
         </section>
 
-        <section className="public-cta"><div className="public-section-label">YOUR PLACE IN THE ECOSYSTEM</div><h2>Ride. Build. Power.<br/><em>Move forward together.</em></h2><p>Start with the experience that fits your role. Join a connected network built around electric mobility.</p><div className="public-hero-actions"><button className="public-button-primary" onClick={() => go("/register")}>Create your account <ArrowUpRight size={18}/></button><button className="public-cta-login" onClick={() => go("/login")}>Already have an account? Log in</button></div></section>
+        <section className="mi-final-cta">
+          <div className="mi-cta-decoration" aria-hidden="true"><span/><span/><span/></div>
+          <div className="mi-section-index">06 / YOUR PLACE IN THE ECOSYSTEM</div>
+          <h2>Move electric mobility<br/><em>forward, together.</em></h2>
+          <p>Start with your role. Find the services and connections that help you move, operate or build.</p>
+          <div className="mi-cta-actions">
+            <button className="mi-button-primary" onClick={() => go("/register")}>Find your place <ArrowUpRight size={17}/></button>
+            <button className="mi-cta-login" onClick={() => go("/login")}>Already connected? Sign in</button>
+          </div>
+          <div className="mi-cta-foot"><span>PEOPLE</span><i/><span>VEHICLES</span><i/><span>ENERGY</span><i/><span>INTELLIGENCE</span></div>
+        </section>
       </main>
-      <footer className="public-footer"><a className="public-brand" href="#top"><span className="public-brand-mark">M</span><span className="public-brand-copy"><b>MOTO<span>INTEROP</span></b><small>ELECTRIC MOBILITY ECOSYSTEM</small></span></a><span>One ecosystem. Connected mobility. Intelligent engineering.</span><span>© {new Date().getFullYear()} MotoInterop</span></footer>
+
+      <footer className="mi-footer">
+        <a className="public-brand" href="#top" onClick={(e) => { e.preventDefault(); window.scrollTo({top:0,behavior:"smooth"}); }}>
+          <span className="public-brand-mark">M</span>
+          <span className="public-brand-copy"><b>MOTO<span>INTEROP</span></b><small>CONNECTED ELECTRIC MOBILITY</small></span>
+        </a>
+        <span>Connecting the people, systems and infrastructure behind electric mobility.</span>
+        <span>© {new Date().getFullYear()} MotoInterop</span>
+      </footer>
     </div>
   );
 }
@@ -1782,7 +1942,7 @@ function App() {
   const nav = useNavigate();
 
   useEffect(() => {
-
+      
     api
       .get("/auth/me/")
       .then((r) => U(r.data))
