@@ -487,11 +487,27 @@ function Login() {
     }
   }
 
-  function requestPasswordReset(e) {
-    e.preventDefault();
-    setError("");
-    setNotice("The password-reset screen is ready. The secure email reset service still needs to be connected to the Django backend.");
+  async function requestPasswordReset(e) {
+  e.preventDefault();
+  setError("");
+  setNotice("");
+  setBusy(true);
+
+  try {
+    const response = await api.post("/auth/password-reset/", {
+      email: resetEmail.trim(),
+    });
+
+    setNotice(response.data.detail);
+  } catch (err) {
+    setError(
+      err.response?.data?.detail ||
+      "Unable to process your request. Please try again."
+    );
+  } finally {
+    setBusy(false);
   }
+}
 
   return (
     <div className="auth-page">
@@ -533,7 +549,9 @@ function Login() {
                 />
               </label>
               {notice && <div className="auth-notice" role="status">{notice}</div>}
-              <button className="primary full" type="submit">Request password reset</button>
+              <button className="primary full" type="submit" disabled={busy}>
+  {busy ? "Sending reset link..." : "Request password reset"}
+</button>
             </form>
             <div className="auth-switch">
               Remembered your password?{" "}
@@ -597,6 +615,137 @@ function Login() {
         <p className="auth-foot">
           Access is restricted to authorised workspace members.
         </p>
+      </section>
+    </div>
+  );
+}
+
+function ResetPassword() {
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const location = useLocation();
+  const nav = useNavigate();
+
+  const params = new URLSearchParams(location.search);
+  const uid = params.get("uid") || "";
+  const token = params.get("token") || "";
+
+  async function submit(e) {
+    e.preventDefault();
+    setError("");
+    setNotice("");
+
+    if (password !== confirmPassword) {
+      setError("Your passwords do not match.");
+      return;
+    }
+
+    setBusy(true);
+
+    try {
+      const response = await api.post(
+        "/auth/password-reset/confirm/",
+        { uid, token, password }
+      );
+
+      setNotice(response.data.detail);
+    } catch (err) {
+      const data = err.response?.data;
+
+      setError(
+        data?.password?.join(" ") ||
+        data?.detail ||
+        "Password reset failed. Your link may have expired."
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="auth-page">
+      <div className="auth-visual">
+        <div className="auth-visual-copy">
+          <span className="auth-kicker">ACCOUNT SECURITY</span>
+          <h2>Secure access.<br /><em>Renewed.</em></h2>
+          <p>Protecting access to your MotoInterop workspace.</p>
+        </div>
+      </div>
+
+      <section className="auth-card auth-card-light">
+        <div className="brand">
+          <div className="brandmark">M</div>
+          <div>
+            <b>MOTO<span>INTEROP</span></b>
+            <small>ENGINEERING LAB</small>
+          </div>
+        </div>
+
+        <div className="auth-kicker">PASSWORD RECOVERY</div>
+        <h1>Choose a new password.</h1>
+        <p className="auth-intro">
+          Enter a new password to secure your account.
+        </p>
+
+        <form onSubmit={submit}>
+          <label>
+            New password
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+            />
+          </label>
+
+          <label>
+            Confirm new password
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              required
+            />
+          </label>
+
+          {error && (
+            <div className="auth-error" role="alert">{error}</div>
+          )}
+
+          {notice && (
+            <div className="auth-notice" role="status">{notice}</div>
+          )}
+
+          {notice ? (
+            <button
+              type="button"
+              className="primary full"
+              onClick={() => nav("/login")}
+            >
+              Return to sign in
+            </button>
+          ) : (
+            <button
+              className="primary full"
+              type="submit"
+              disabled={busy || !uid || !token}
+            >
+              {busy ? "Updating password..." : "Reset password"}
+            </button>
+          )}
+        </form>
+
+        {!uid || !token ? (
+          <div className="auth-error" role="alert">
+            This reset link is incomplete or invalid.
+          </div>
+        ) : null}
       </section>
     </div>
   );
@@ -1971,11 +2120,21 @@ function App() {
     nav("/verify-phone");
   }
 
-  function logout() {
-    localStorage.removeItem("access");
-    localStorage.removeItem("refresh");
-    U(null);
-    nav("/login", { replace: true });
+    async function logout() {
+    const refresh = localStorage.getItem("refresh");
+
+    try {
+      if (refresh) {
+        await api.post("/auth/logout/", { refresh });
+      }
+    } catch (error) {
+      console.error("Server logout failed:", error);
+    } finally {
+      localStorage.removeItem("access");
+      localStorage.removeItem("refresh");
+      U(null);
+      nav("/login", { replace: true });
+    }
   }
 
   if (!ready) {
@@ -1986,6 +2145,10 @@ function App() {
     <Auth.Provider value={{ user, login, register, logout }}>
       <Routes>
         <Route path="/login" element={user ? <Navigate to="/" replace /> : <Login />} />
+        <Route
+  path="/reset-password"
+  element={<ResetPassword />}
+/>
         <Route path="/register" element={<Register />} />
         <Route path="/" element={user ? <Shell><AppRoutes /></Shell> : <PublicHome />} />
         <Route path="*" element={user ? <Shell><AppRoutes /></Shell> : <Navigate to="/login" replace />} />

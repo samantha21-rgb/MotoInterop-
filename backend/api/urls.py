@@ -1,11 +1,19 @@
 from django.urls import path,include
 from rest_framework.routers import DefaultRouter
-from rest_framework_simplejwt.views import TokenObtainPairView,TokenRefreshView
+from rest_framework_simplejwt.views import (
+    TokenObtainPairView,
+    TokenRefreshView,
+    TokenBlacklistView,
+)
 from .views import *
 from .views_extra import ProtocolSimulationView,ComplianceEvidenceView,CatalogueSchemaView
 from .views import WorkspaceMembersView
 from .views_mobility import (MobilityOverviewView, StationListCreateView, DriverProfileView, BookingListCreateView, BookingActionView, DriverLocationView, BookingLocationView, OTPRequestView, OTPVerifyView, SupportTicketView, NotificationListView, WalletView, MpesaSTKPushView, MpesaCallbackView, TripRatingView, MarketplaceView, FinanceOffersView, FinanceApplicationsView, BatteryPassportView, ServiceRecordsView, NotificationPreferencesView, MobilityAdminOverviewView, MobilityAdminReviewView)
+from rest_framework.throttling import ScopedRateThrottle
 
+class LoginTokenView(TokenObtainPairView):
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "login"
 router=DefaultRouter()
 router.register("profiles",ProfileViewSet,basename="profiles")
 router.register("analyses",AnalysisViewSet,basename="analyses")
@@ -34,8 +42,13 @@ urlpatterns=[
  path("mobility/finance/applications/",FinanceApplicationsView.as_view()),
  path("mobility/battery-passports/",BatteryPassportView.as_view()),
  path("mobility/service-records/",ServiceRecordsView.as_view()),
- path("auth/register/",RegisterView.as_view()),path("auth/token/",TokenObtainPairView.as_view()),
- path("auth/token/refresh/",TokenRefreshView.as_view()),path("auth/me/",MeView.as_view()),
+path("auth/register/", RegisterView.as_view()),
+path("auth/token/", LoginTokenView.as_view()),
+path("auth/logout/", TokenBlacklistView.as_view()),
+path("auth/token/refresh/", TokenRefreshView.as_view()),
+path("auth/password-reset/", PasswordResetRequestView.as_view()),
+path("auth/password-reset/confirm/", PasswordResetConfirmView.as_view()),
+path("auth/me/", MeView.as_view()),
  path("workspaces/",WorkspaceView.as_view()),path("workspaces/<int:workspace_id>/members/",WorkspaceMembersView.as_view()),path("dashboard/",DashboardView.as_view()),
  path("datasets/import/",DatasetUploadView.as_view()),path("simulations/",ProtocolSimulationView.as_view()),
  path("compliance/evidence/",ComplianceEvidenceView.as_view()),path("catalogue/schema/",CatalogueSchemaView.as_view()),path("",include(router.urls)),

@@ -10,7 +10,10 @@ ALLOWED_HOSTS = os.getenv("DJANGO_ALLOWED_HOSTS", "127.0.0.1,localhost").split("
 INSTALLED_APPS = [
     "django.contrib.admin","django.contrib.auth","django.contrib.contenttypes",
     "django.contrib.sessions","django.contrib.messages","django.contrib.staticfiles",
-    "corsheaders","rest_framework","rest_framework_simplejwt","api",
+    "corsheaders","rest_framework","rest_framework_simplejwt",
+    "rest_framework_simplejwt.token_blacklist",
+    "anymail",
+    "api",
 ]
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware","corsheaders.middleware.CorsMiddleware",
@@ -38,9 +41,24 @@ REST_FRAMEWORK={
  "DEFAULT_AUTHENTICATION_CLASSES":("rest_framework_simplejwt.authentication.JWTAuthentication",),
  "DEFAULT_PERMISSION_CLASSES":("rest_framework.permissions.IsAuthenticated",),
  "DEFAULT_THROTTLE_CLASSES":("rest_framework.throttling.AnonRateThrottle","rest_framework.throttling.UserRateThrottle"),
- "DEFAULT_THROTTLE_RATES":{"anon":"120/hour","user":"1200/hour","register":"5/hour"},
+ "DEFAULT_THROTTLE_RATES": {
+    "anon": "120/hour",
+    "user": "1200/hour",
+    "register": "5/hour",
+    "login": "10/min",
+    "password_reset": "5/hour",
+    "password_reset_confirm": "10/hour",
+},
 }
-SIMPLE_JWT={"ACCESS_TOKEN_LIFETIME":timedelta(minutes=60),"REFRESH_TOKEN_LIFETIME":timedelta(days=7)}
+# Password reset security: links expire after one hour.
+PASSWORD_RESET_TIMEOUT = 3600
+SIMPLE_JWT = {
+    "ACCESS_TOKEN_LIFETIME": timedelta(minutes=60),
+    "REFRESH_TOKEN_LIFETIME": timedelta(days=7),
+    "ROTATE_REFRESH_TOKENS": True,
+    "BLACKLIST_AFTER_ROTATION": True,
+    "UPDATE_LAST_LOGIN": True,
+}
 
 # Production safeguards. Configure a real secret, HTTPS proxy and trusted hosts
 # through environment variables before setting DJANGO_DEBUG=False.
@@ -59,14 +77,30 @@ if not DEBUG:
     SECURE_HSTS_INCLUDE_SUBDOMAINS = True
     SECURE_HSTS_PRELOAD = True
 
-DEFAULT_FROM_EMAIL=os.getenv("DEFAULT_FROM_EMAIL","noreply@motointerop.local")
-EMAIL_BACKEND=os.getenv("EMAIL_BACKEND","django.core.mail.backends.console.EmailBackend" if DEBUG else "django.core.mail.backends.smtp.EmailBackend")
-EMAIL_HOST=os.getenv("EMAIL_HOST","")
-EMAIL_PORT=int(os.getenv("EMAIL_PORT","587"))
-EMAIL_HOST_USER=os.getenv("EMAIL_HOST_USER","")
-EMAIL_HOST_PASSWORD=os.getenv("EMAIL_HOST_PASSWORD","")
-EMAIL_USE_TLS=os.getenv("EMAIL_USE_TLS","True").lower()=="true"
+# Email configuration — Mailgun via Django Anymail
+DEFAULT_FROM_EMAIL = os.getenv(
+    "DEFAULT_FROM_EMAIL",
+    "MotoInterop <postmaster@sandboxdd264481800446c2a7a3071dbdb5d997.mailgun.org>",
+)
 
+EMAIL_BACKEND = os.getenv(
+    "EMAIL_BACKEND",
+    "django.core.mail.backends.console.EmailBackend"
+    if DEBUG
+    else "anymail.backends.mailgun.EmailBackend",
+)
+
+ANYMAIL = {
+    "MAILGUN_API_KEY": os.getenv("MAILGUN_API_KEY", ""),
+    "MAILGUN_SENDER_DOMAIN": os.getenv(
+        "MAILGUN_SENDER_DOMAIN",
+        "sandboxdd264481800446c2a7a3071dbdb5d997.mailgun.org",
+    ),
+    "MAILGUN_API_URL": os.getenv(
+        "MAILGUN_API_URL",
+        "https://api.mailgun.net/v3",
+    ),
+}
 AT_ENVIRONMENT=os.getenv("AT_ENVIRONMENT","sandbox")
 AT_USERNAME=os.getenv("AT_USERNAME","")
 AT_API_KEY=os.getenv("AT_API_KEY","")
