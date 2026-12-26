@@ -620,12 +620,176 @@ function Login() {
   );
 }
 
+function VerifyEmail() {
+  const location = useLocation();
+  const nav = useNavigate();
+
+  const params = new URLSearchParams(location.search);
+  const uid = params.get("uid") || "";
+  const token = params.get("token") || "";
+
+  const [email, setEmail] = useState(location.state?.email || "");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [verified, setVerified] = useState(false);
+
+  async function confirmEmail() {
+  setBusy(true);
+  setError("");
+  setNotice("");
+
+  try {
+    const response = await api.post(
+      "/auth/email-verification/confirm/",
+      { uid, token }
+    );
+
+    setVerified(true);
+    setNotice(response.data.detail);
+  } catch (err) {
+    setError(
+      err.response?.data?.detail ||
+      "Email verification failed. Your link may have expired."
+    );
+  } finally {
+    setBusy(false);
+  }
+}
+  async function resend(e) {
+    e.preventDefault();
+    setError("");
+    setNotice("");
+
+    if (!email.trim()) {
+      setError("Enter your registered email address.");
+      return;
+    }
+
+    setBusy(true);
+
+    try {
+      const response = await api.post(
+        "/auth/email-verification/",
+        { email: email.trim() }
+      );
+
+      setNotice(response.data.detail);
+    } catch (err) {
+      setError(
+        err.response?.data?.detail ||
+        "We could not process your request. Please try again."
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="auth-page">
+      <div className="auth-visual">
+        <div className="auth-visual-copy">
+          <span className="auth-kicker">ACCOUNT SECURITY</span>
+          <h2>One identity.<br /><em>Connected mobility.</em></h2>
+          <p>Verifying your identity is the first step into MotoInterop.</p>
+        </div>
+      </div>
+
+      <section className="auth-card auth-card-light">
+        <div className="brand">
+          <div className="brandmark">M</div>
+          <div>
+            <b>MOTO<span>INTEROP</span></b>
+            <small>ENGINEERING LAB</small>
+          </div>
+        </div>
+
+        <div className="auth-kicker">EMAIL VERIFICATION</div>
+
+        <h1>
+          {verified ? "Your email is verified." : "Verify your email address."}
+        </h1>
+
+        <p className="auth-intro">
+          {verified
+            ? "Your MotoInterop account is now activated. You can sign in."
+            : "Check your inbox for a verification link to activate your MotoInterop account."}
+        </p>
+
+        {busy && (
+          <div className="auth-notice" role="status">
+            Processing your request...
+          </div>
+        )}
+
+        {notice && (
+          <div className="auth-notice" role="status">
+            {notice}
+          </div>
+        )}
+
+        {error && (
+          <div className="auth-error" role="alert">
+            {error}
+          </div>
+        )}
+
+       {verified ? (
+  <button
+    className="auth-submit"
+    onClick={() => nav("/login", { replace: true })}
+  >
+    Continue to sign in
+  </button>
+) : uid && token ? (
+  <button
+    className="auth-submit"
+    onClick={confirmEmail}
+    disabled={busy}
+  >
+    {busy ? "Verifying..." : "Verify my email"}
+  </button>
+) : (
+  <>
+    <form onSubmit={resend}>
+      <label>
+        Registered email address
+        <input
+          type="email"
+          autoComplete="email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          required
+        />
+      </label>
+
+      <button
+        className="auth-submit"
+        type="submit"
+        disabled={busy}
+      >
+        {busy ? "Sending..." : "Resend verification email"}
+      </button>
+    </form>
+
+    <p className="auth-intro">
+      Already verified? <Link to="/login">Sign in</Link>
+    </p>
+  </>
+)}
+      </section>
+    </div>
+  );
+}
+
 function ResetPassword() {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   const location = useLocation();
   const nav = useNavigate();
@@ -798,6 +962,9 @@ function Register() {
 
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const [showPassword, setShowPassword] = useState(false);
+const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   const turnstileContainerRef = useRef(null);
 const turnstileWidgetId = useRef(null);
@@ -1240,13 +1407,52 @@ if (window.turnstile && turnstileWidgetId.current !== null) {
               <label><input type="checkbox" name="whatsapp_opt_in" checked={form.whatsapp_opt_in} onChange={(e)=>setForm(old=>({...old,whatsapp_opt_in:e.target.checked}))}/> WhatsApp messages</label>
             </div>
             <div className="auth-fields-two">
-              <label className="registration-field">Password
-                <input type="password" name="password" value={form.password} onChange={update} autoComplete="new-password" minLength="8" required />
-              </label>
-              <label className="registration-field">Confirm password
-                <input type="password" name="password_confirm" value={form.password_confirm} onChange={update} autoComplete="new-password" minLength="8" required />
-              </label>
-            </div>
+  <label className="registration-field">
+    Password
+    <div className="password-input-wrap">
+      <input
+        type={showPassword ? "text" : "password"}
+        name="password"
+        value={form.password}
+        onChange={update}
+        autoComplete="new-password"
+        minLength="8"
+        required
+      />
+      <button
+        type="button"
+        className="password-toggle"
+        onClick={() => setShowPassword((value) => !value)}
+        aria-label={showPassword ? "Hide password" : "Show password"}
+      >
+        {showPassword ? "Hide" : "Show"}
+      </button>
+    </div>
+  </label>
+
+  <label className="registration-field">
+    Confirm password
+    <div className="password-input-wrap">
+      <input
+        type={showConfirmPassword ? "text" : "password"}
+        name="password_confirm"
+        value={form.password_confirm}
+        onChange={update}
+        autoComplete="new-password"
+        minLength="8"
+        required
+      />
+      <button
+        type="button"
+        className="password-toggle"
+        onClick={() => setShowConfirmPassword((value) => !value)}
+        aria-label={showConfirmPassword ? "Hide password" : "Show password"}
+      >
+        {showConfirmPassword ? "Hide" : "Show"}
+      </button>
+    </div>
+  </label>
+</div>
 
             <div className="registration-summary">
               <strong>Account type</strong>
@@ -1255,18 +1461,9 @@ if (window.turnstile && turnstileWidgetId.current !== null) {
               <span>{categories.map((item) => item === "Other" ? otherCategory : item).join(", ")}</span>
             </div>
 
-            {renderCategoryProfiles()}
 
-            <div className="registration-services">
-              <h3>What services interest you?</h3>
-              <p>Select the services you expect to use. Your selections are saved to your MotoInterop account and help configure your workspace.</p>
-              {serviceOptions.map((service) => (
-                <label key={service} className="registration-service-option">
-                  <input type="checkbox" checked={services.includes(service)} onChange={() => toggleSelection(service, services, setServices)} />
-                  {service}
-                </label>
-              ))}
-            </div>
+
+
 
             <div className="registration-captcha">
   <h3>Security verification</h3>
@@ -2091,7 +2288,7 @@ function App() {
   const nav = useNavigate();
 
   useEffect(() => {
-      
+
     api
       .get("/auth/me/")
       .then((r) => U(r.data))
@@ -2113,12 +2310,13 @@ function App() {
     nav("/");
   }
 
-  async function register(values) {
-    await api.post("/auth/register/", values);
-    await login(values.username, values.password);
-    await api.post("/mobility/otp/request/", { phone_number: values.phone_number, purpose: "PHONE_VERIFY" });
-    nav("/verify-phone");
-  }
+ async function register(values) {
+  await api.post("/auth/register/", values);
+  nav("/verify-email", {
+    state: { email: values.email },
+    replace: true,
+  });
+}
 
     async function logout() {
     const refresh = localStorage.getItem("refresh");
@@ -2145,6 +2343,7 @@ function App() {
     <Auth.Provider value={{ user, login, register, logout }}>
       <Routes>
         <Route path="/login" element={user ? <Navigate to="/" replace /> : <Login />} />
+        <Route path="/verify-email" element={<VerifyEmail />} />
         <Route
   path="/reset-password"
   element={<ResetPassword />}

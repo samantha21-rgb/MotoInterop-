@@ -5,6 +5,17 @@ import io
 
 import json
 import os
+import logging
+
+import secrets
+import pyotp
+
+from cryptography.fernet import Fernet, InvalidToken
+from django.contrib.auth.hashers import make_password, check_password
+from rest_framework_simplejwt.tokens import RefreshToken
+from datetime import timedelta
+
+from .mfa_models import MFADevice, MFARecoveryCode, MFAChallenge
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -14,12 +25,15 @@ from django.contrib.auth.tokens import default_token_generator
 from django.utils.http import urlsafe_base64_encode, urlsafe_base64_decode
 from django.utils.encoding import force_bytes, force_str
 from django.core.mail import send_mail
+from django.core.validators import validate_email
 from django.conf import settings
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.db.models import Count, Q
 from django.utils import timezone
+from django.core import signing
+from django.contrib.auth import authenticate
 
 from rest_framework import generics, status, viewsets, serializers
 from rest_framework.decorators import action
@@ -56,8 +70,166 @@ from .serializers import (
 
 from .compatibility import run_compatibility
 
+logger = logging.getLogger(__name__)
 
 User = get_user_model()
+def get_mfa_fernet():
+    key = os.getenv("MFA_ENCRYPTION_KEY", "").strip()
+
+    if not key:
+        raise RuntimeError("MFA_ENCRYPTION_KEY is not configured.")
+
+    return Fernet(key.encode())
+
+
+def encrypt_mfa_secret(secret):
+    return get_mfa_fernet().encrypt(
+        secret.encode()
+    ).decode()
+
+
+def decrypt_mfa_secret(encrypted_secret):
+    return get_mfa_fernet().decrypt(
+        encrypted_secret.encode()
+    ).decode()
+
+
+def generate_mfa_recovery_codes(count=10):
+    codes = []
+
+    for _ in range(count):
+        code = secrets.token_hex(5).upper()
+        codes.append(code)
+
+    return codes
+
+
+def verify_mfa_totp(secret, code, last_used_step=None):
+    from datetime import datetime, timezone as dt_timezone
+
+    totp = pyotp.TOTP(secret)
+    now = timezone.now()
+    current_step = totp.timecode(now)
+
+    previous_step = (
+        last_used_step if last_used_step is not None else -1
+    )
+
+    for step in (
+        current_step - 1,
+        current_step,
+        current_step + 1,
+    ):
+        if step <= previous_step:
+            continue
+
+        timestamp = datetime.fromtimestamp(
+            step * totp.interval,
+            tz=dt_timezone.utc,
+        )
+
+        if totp.verify(code, for_time=timestamp, valid_window=0):
+            return step
+
+    return None
+
+    totp = pyotp.TOTP(secret)
+    now = timezone.now()
+    current_step = totp.timecode(now)
+
+    for step in (current_step - 1, current_step, current_step + 1):
+        if step <= (last_used_step if last_used_step is not None else -1):
+            continue
+
+        timestamp = step * totp.interval
+
+        if totp.verify(code, for_time=timestamp, valid_window=0):
+            return step
+
+    return None
+
+
+def save_mfa_recovery_codes(user, codes):
+    MFARecoveryCode.objects.filter(user=user).delete()
+
+    MFARecoveryCode.objects.bulk_create([
+        MFARecoveryCode(
+            user=user,
+            code_hash=make_password(code),
+        )
+        for code in codes
+    ])
+from django.contrib.auth.tokens import PasswordResetTokenGenerator
+
+
+class MFALoginView(APIView):
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "login"
+
+    def post(self, request):
+        identifier = str(
+            request.data.get(User.USERNAME_FIELD, "")
+        ).strip()
+        password = request.data.get("password", "")
+
+        if not identifier or not password:
+            return Response(
+                {"detail": "Username and password are required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        credentials = {
+            User.USERNAME_FIELD: identifier,
+            "password": password,
+        }
+
+        user = authenticate(request, **credentials)
+
+        if user is None:
+            return Response(
+                {"detail": "Invalid login credentials."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        if MFADevice.objects.filter(
+            user=user,
+            is_confirmed=True,
+        ).exists():
+
+            challenge_record = MFAChallenge.objects.create(
+                user=user,
+                expires_at=timezone.now() + timedelta(minutes=5),
+            )
+
+            challenge = signing.dumps(
+                {
+                    "user_id": user.pk,
+                    "challenge_id": str(challenge_record.pk),
+                },
+                salt="motointerop.mfa.login",
+            )
+
+            return Response({
+                "mfa_required": True,
+                "challenge": challenge,
+                "detail": "Enter your authenticator or recovery code.",
+            })
+
+        refresh = RefreshToken.for_user(user)
+
+        return Response({
+            "access": str(refresh.access_token),
+            "refresh": str(refresh),
+        })
+
+
+
+class EmailVerificationTokenGenerator(PasswordResetTokenGenerator):
+    key_salt = "motointerop.email_verification"
+
+
+email_verification_token = EmailVerificationTokenGenerator()
 
 def verify_turnstile(token, remote_ip=None):
     """
@@ -93,12 +265,32 @@ def verify_turnstile(token, remote_ip=None):
         with urlopen(request, timeout=10) as response:
             result = json.loads(response.read().decode("utf-8"))
 
-        return (
-            result.get("success") is True
-            and result.get("hostname") == expected_hostname
-        )
+        success = result.get("success") is True
+        hostname = result.get("hostname")
+        error_codes = result.get("error-codes", [])
 
-    except Exception:
+        if not success:
+            logger.warning(
+                "Turnstile verification rejected. Error codes: %s",
+                error_codes,
+            )
+            return False
+
+        if hostname != expected_hostname:
+            logger.warning(
+                "Turnstile hostname mismatch. Expected: %s, Received: %s",
+                expected_hostname,
+                hostname,
+            )
+            return False
+
+        return True
+
+    except Exception as exc:
+        logger.error(
+            "Turnstile verification request failed. Exception type: %s",
+            type(exc).__name__,
+        )
         return False
 
 MAX_DATASET_SIZE = 20 * 1024 * 1024
@@ -178,7 +370,7 @@ class RegisterView(APIView):
     throttle_scope = "register"
 
     def post(self, request):
-                # Cloudflare Turnstile verification
+        # Cloudflare Turnstile verification
         captcha_token = request.data.get("captcha_token", "")
 
         if not isinstance(captcha_token, str) or not captcha_token.strip():
@@ -195,9 +387,32 @@ class RegisterView(APIView):
                 {"detail": "Security verification failed. Please try again."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
         username = request.data.get("username", "")
         password = request.data.get("password", "")
         email = request.data.get("email", "")
+
+        if not isinstance(email, str) or not email.strip():
+            return Response(
+                {"email": ["A valid email address is required."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        email = email.strip().lower()
+
+        try:
+            validate_email(email)
+        except DjangoValidationError:
+            return Response(
+                {"email": ["Enter a valid email address."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if User.objects.filter(email__iexact=email).exists():
+            return Response(
+                {"email": ["An account with this email address already exists."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         if not isinstance(username, str) or not isinstance(password, str):
             return Response(
@@ -247,8 +462,9 @@ class RegisterView(APIView):
                     username=username,
                     password=password,
                     email=email,
-                    first_name=str(request.data.get("first_name",""))[:150],
-                    last_name=str(request.data.get("last_name",""))[:150],
+                    first_name=str(request.data.get("first_name", ""))[:150],
+                    last_name=str(request.data.get("last_name", ""))[:150],
+                    is_active=False,
                 )
 
                 workspace = Workspace.objects.create(
@@ -278,6 +494,37 @@ class RegisterView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        uid = urlsafe_base64_encode(force_bytes(user.pk))
+        token = email_verification_token.make_token(user)
+
+        verification_url = (
+            f"{os.getenv('FRONTEND_URL', 'http://localhost:5173')}"
+            f"/verify-email?uid={uid}&token={token}"
+        )
+
+        message = (
+            f"Hello {user.first_name or user.username},\n\n"
+            "Welcome to MotoInterop.\n\n"
+            "Please verify your email address by opening this link:\n"
+            f"{verification_url}\n\n"
+            "This verification link expires after one hour and can only be used once.\n"
+            "If you did not create this account, you can ignore this email."
+        )
+
+        try:
+            send_mail(
+                subject="MotoInterop - Verify Your Email",
+                message=message,
+                from_email=settings.DEFAULT_FROM_EMAIL,
+                recipient_list=[user.email],
+                fail_silently=False,
+            )
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception(
+                "Registration verification email delivery failed."
+            )
+
         return Response(
             {
                 "user": UserSerializer(user).data,
@@ -286,6 +533,350 @@ class RegisterView(APIView):
             status=status.HTTP_201_CREATED,
         )
 
+class MFAEnrollmentView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "mfa_enrolment"
+
+    def post(self, request):
+        if MFADevice.objects.filter(
+            user=request.user,
+            is_confirmed=True,
+        ).exists():
+            return Response(
+                {"detail": "MFA is already enabled for this account."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        secret = pyotp.random_base32()
+
+        device, _ = MFADevice.objects.update_or_create(
+            user=request.user,
+            defaults={
+                "secret_encrypted": encrypt_mfa_secret(secret),
+                "is_confirmed": False,
+                "last_used_step": None,
+                "confirmed_at": None,
+            },
+        )
+
+        totp = pyotp.TOTP(secret)
+
+        provisioning_uri = totp.provisioning_uri(
+            name=request.user.email or request.user.username,
+            issuer_name="MotoInterop",
+        )
+
+        return Response({
+            "detail": "Scan the QR code or enter the setup key in your authenticator app.",
+            "secret": secret,
+            "provisioning_uri": provisioning_uri,
+        })
+
+
+class MFAConfirmEnrollmentView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "mfa_verify"
+
+    def post(self, request):
+        code = str(request.data.get("code", "")).strip()
+
+        if not code.isdigit() or len(code) != 6:
+            return Response(
+                {"detail": "Enter a valid six-digit authenticator code."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            with transaction.atomic():
+                device = MFADevice.objects.select_for_update().get(
+                    user=request.user,
+                    is_confirmed=False,
+                )
+
+                secret = decrypt_mfa_secret(device.secret_encrypted)
+                totp = pyotp.TOTP(secret)
+
+                now = timezone.now()
+                current_step = totp.timecode(now)
+
+                matching_step = next(
+                    (
+                        step for step in range(
+                            current_step - 1,
+                            current_step + 2,
+                        )
+                        if totp.verify(
+                            code,
+                            for_time=step * totp.interval,
+                        )
+                    ),
+                    None,
+                )
+
+                if matching_step is None:
+                    return Response(
+                        {"detail": "Invalid or expired authenticator code."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+                device.is_confirmed = True
+                device.last_used_step = matching_step
+                device.confirmed_at = now
+                device.save(update_fields=[
+                    "is_confirmed",
+                    "last_used_step",
+                    "confirmed_at",
+                ])
+
+                recovery_codes = generate_mfa_recovery_codes()
+                save_mfa_recovery_codes(request.user, recovery_codes)
+
+        except MFADevice.DoesNotExist:
+            return Response(
+                {"detail": "Start MFA enrolment before confirming."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        return Response({
+            "detail": "Multi-factor authentication enabled successfully.",
+            "recovery_codes": recovery_codes,
+        })
+
+
+
+class MFALoginVerifyView(APIView):
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "mfa_verify"
+
+    def post(self, request):
+        challenge = str(request.data.get("challenge", "")).strip()
+        code = str(request.data.get("code", "")).strip()
+
+        if not challenge or not code:
+            return Response(
+                {"detail": "Authentication challenge and code are required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            payload = signing.loads(
+                challenge,
+                salt="motointerop.mfa.login",
+                max_age=300,
+            )
+
+            user_id = payload["user_id"]
+            challenge_id = payload["challenge_id"]
+
+        except (signing.BadSignature, KeyError, TypeError):
+            return Response(
+                {"detail": "Authentication challenge is invalid or expired."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        try:
+            with transaction.atomic():
+
+                challenge_record = MFAChallenge.objects.select_for_update().get(
+                    pk=challenge_id,
+                    user_id=user_id,
+                    consumed_at__isnull=True,
+                    expires_at__gt=timezone.now(),
+                )
+
+                device = MFADevice.objects.select_for_update().get(
+                    user_id=user_id,
+                    is_confirmed=True,
+                )
+
+                if len(code) == 6 and code.isdigit():
+                    secret = decrypt_mfa_secret(
+                        device.secret_encrypted
+                    )
+
+                    matching_step = verify_mfa_totp(
+                        secret,
+                        code,
+                        device.last_used_step,
+                    )
+
+                    if matching_step is None:
+                        return Response(
+                            {"detail": "Invalid or previously used authenticator code."},
+                            status=status.HTTP_401_UNAUTHORIZED,
+                        )
+
+                    device.last_used_step = matching_step
+                    device.save(update_fields=["last_used_step"])
+
+                else:
+                    recovery = None
+
+                    for item in MFARecoveryCode.objects.select_for_update().filter(
+                        user_id=user_id,
+                        used_at__isnull=True,
+                    ):
+                        if check_password(code, item.code_hash):
+                            recovery = item
+                            break
+
+                    if recovery is None:
+                        return Response(
+                            {"detail": "Invalid or already used recovery code."},
+                            status=status.HTTP_401_UNAUTHORIZED,
+                        )
+
+                    recovery.used_at = timezone.now()
+                    recovery.save(update_fields=["used_at"])
+
+                user = User.objects.get(pk=user_id)
+
+                if not user.is_active:
+                    return Response(
+                        {"detail": "This account is inactive."},
+                        status=status.HTTP_401_UNAUTHORIZED,
+                    )
+
+                challenge_record.consumed_at = timezone.now()
+                challenge_record.save(update_fields=["consumed_at"])
+
+            refresh = RefreshToken.for_user(user)
+
+            return Response({
+                "access": str(refresh.access_token),
+                "refresh": str(refresh),
+                "detail": "Multi-factor authentication successful.",
+            })
+
+        except (MFAChallenge.DoesNotExist, MFADevice.DoesNotExist):
+            return Response(
+                {"detail": "Authentication challenge is invalid, expired, or already used."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+
+class EmailVerificationRequestView(APIView):
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "email_verification"
+
+    def post(self, request):
+        email = request.data.get("email", "")
+
+        if not isinstance(email, str) or not email.strip():
+            return Response(
+                {"detail": "If an unverified account exists for that address, a verification link will be sent."},
+                status=status.HTTP_200_OK,
+            )
+
+        email = email.strip()
+
+        users = User.objects.filter(
+            email__iexact=email,
+            is_active=False,
+        )
+
+        for user in users:
+            account = getattr(user, "motointerop_account", None)
+
+            if not account or account.email_verified:
+                continue
+
+            uid = urlsafe_base64_encode(force_bytes(user.pk))
+            token = email_verification_token.make_token(user)
+
+            verification_url = (
+                f"{os.getenv('FRONTEND_URL', 'http://localhost:5173')}"
+                f"/verify-email?uid={uid}&token={token}"
+            )
+
+            message = (
+                f"Hello {user.first_name or user.username},\n\n"
+                "Welcome to MotoInterop.\n\n"
+                "Please verify your email address by opening this link:\n"
+                f"{verification_url}\n\n"
+                "This verification link expires after one hour and can only be used once.\n"
+                "If you did not create this account, you can ignore this email."
+            )
+
+            try:
+                send_mail(
+                    subject="MotoInterop - Verify Your Email",
+                    message=message,
+                    from_email=settings.DEFAULT_FROM_EMAIL,
+                    recipient_list=[user.email],
+                    fail_silently=False,
+                )
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception(
+                    "Email verification delivery failed."
+                )
+
+        return Response(
+            {"detail": "If an unverified account exists for that address, a verification link will be sent."},
+            status=status.HTTP_200_OK,
+        )
+
+
+class EmailVerificationConfirmView(APIView):
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "email_verification"
+
+    def post(self, request):
+        uid = request.data.get("uid", "")
+        token = request.data.get("token", "")
+
+        if not all(
+            isinstance(value, str) and value
+            for value in (uid, token)
+        ):
+            return Response(
+                {"detail": "Invalid or expired verification link."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            user_id = force_str(urlsafe_base64_decode(uid))
+            user = User.objects.get(
+                pk=user_id,
+                is_active=False,
+            )
+        except (ValueError, TypeError, User.DoesNotExist):
+            return Response(
+                {"detail": "Invalid or expired verification link."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not email_verification_token.check_token(user, token):
+            return Response(
+                {"detail": "Invalid or expired verification link."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        account = getattr(user, "motointerop_account", None)
+
+        if not account or account.email_verified:
+            return Response(
+                {"detail": "Invalid or expired verification link."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            account.email_verified = True
+            account.save(update_fields=["email_verified"])
+
+            user.is_active = True
+            user.save(update_fields=["is_active"])
+
+        return Response(
+            {"detail": "Email verified successfully. You can now sign in."},
+            status=status.HTTP_200_OK,
+        )
 class PasswordResetRequestView(APIView):
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]

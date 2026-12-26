@@ -19,6 +19,7 @@ class UserAccount(models.Model):
     phone_number=models.CharField(max_length=24,blank=True)
     organisation_name=models.CharField(max_length=180,blank=True)
     is_verified=models.BooleanField(default=False)
+    email_verified=models.BooleanField(default=False)
     stakeholder_categories=models.JSONField(default=list,blank=True)
     profile_data=models.JSONField(default=dict,blank=True)
     service_preferences=models.JSONField(default=list,blank=True)

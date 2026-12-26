@@ -48,10 +48,15 @@ REST_FRAMEWORK={
     "login": "10/min",
     "password_reset": "5/hour",
     "password_reset_confirm": "10/hour",
+    "email_verification": "5/hour",
+    "mfa_enrolment": "5/hour",
+    "mfa_verify": "10/min",
+    "mfa_recovery": "5/hour",
 },
 }
 # Password reset security: links expire after one hour.
 PASSWORD_RESET_TIMEOUT = 3600
+EMAIL_VERIFICATION_TIMEOUT = 3600
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(minutes=60),
     "REFRESH_TOKEN_LIFETIME": timedelta(days=7),

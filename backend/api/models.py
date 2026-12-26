@@ -872,3 +872,6 @@ from .mobility_models import (MobilityStation, DriverProfile, MobilityBooking, D
 from .account_models import UserAccount
 
 from .ecosystem_models import MarketplaceListing, FinanceOffer, FinanceApplication, BatteryPassport, ServiceRecord
+
+
+from .mfa_models import MFADevice, MFARecoveryCode

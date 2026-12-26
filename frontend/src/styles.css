@@ -6609,3 +6609,65 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
   .mi-cta-actions { flex-direction: column; gap: 10px; }
   .mi-cta-foot { flex-wrap: wrap; justify-content: center; }
 }
+
+/* Registration password visibility controls */
+.auth-card-light .password-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.auth-card-light .password-input-wrap input {
+  width: 100%;
+  min-width: 0;
+  padding-right: 68px;
+}
+
+.auth-card-light .password-toggle {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: none;
+  background: transparent;
+  color: #39733f;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 6px;
+}
+
+.auth-card-light .password-toggle:hover {
+  color: #204d29;
+}
+
+/* MotoInterop registration form — readable input fields */
+.auth-card-light input:not([type="checkbox"]):not([type="radio"]),
+.auth-card-light select,
+.auth-card-light textarea {
+  background-color: #ffffff !important;
+  color: #203126 !important;
+  caret-color: #203126;
+  border: 1px solid #cbd6ca;
+}
+
+.auth-card-light input::placeholder,
+.auth-card-light textarea::placeholder {
+  color: #78857b !important;
+  opacity: 1;
+}
+
+.auth-card-light input:focus,
+.auth-card-light select:focus,
+.auth-card-light textarea:focus {
+  outline: 2px solid rgba(120, 155, 59, 0.2);
+  border-color: #789b3b;
+}
+
+.auth-card-light input:-webkit-autofill,
+.auth-card-light input:-webkit-autofill:hover,
+.auth-card-light input:-webkit-autofill:focus {
+  -webkit-text-fill-color: #203126 !important;
+  caret-color: #203126;
+}
