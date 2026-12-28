@@ -3,6 +3,7 @@ from django.contrib.auth import get_user_model
 from rest_framework import serializers
 
 from .models import (
+    UserAccount,
     Workspace,
     Membership,
     TechnicalProfile,
@@ -16,6 +17,7 @@ from .models import (
 User = get_user_model()
 
 
+
 class UserSerializer(serializers.ModelSerializer):
     role = serializers.SerializerMethodField()
     role_display = serializers.SerializerMethodField()
@@ -23,28 +25,74 @@ class UserSerializer(serializers.ModelSerializer):
     phone_number = serializers.SerializerMethodField()
     organisation_name = serializers.SerializerMethodField()
     is_verified = serializers.SerializerMethodField()
+    stakeholder_categories = serializers.SerializerMethodField()
+    profile_data = serializers.SerializerMethodField()
+    service_preferences = serializers.SerializerMethodField()
 
     def _account(self, obj):
-        try: return obj.motointerop_account
-        except Exception: return None
-    def get_role(self,obj):
-        account=self._account(obj)
-        return "SUPER_ADMIN" if obj.is_superuser else (account.role if account else "ENGINEER")
-    def get_role_display(self,obj):
-        account=self._account(obj)
-        return "Super Administrator" if obj.is_superuser else (account.get_role_display() if account else "Engineer")
-    def get_account_type(self,obj):
-        account=self._account(obj); return account.account_type if account else "INDIVIDUAL"
-    def get_phone_number(self,obj):
-        account=self._account(obj); return account.phone_number if account else ""
-    def get_organisation_name(self,obj):
-        account=self._account(obj); return account.organisation_name if account else ""
-    def get_is_verified(self,obj):
-        account=self._account(obj); return bool(account and account.is_verified)
+        try:
+            return obj.motointerop_account
+        except UserAccount.DoesNotExist:
+            return None
+
+    def get_role(self, obj):
+        account = self._account(obj)
+        return "SUPER_ADMIN" if obj.is_superuser else (
+            account.role if account else "ENGINEER"
+        )
+
+    def get_role_display(self, obj):
+        account = self._account(obj)
+        return "Super Administrator" if obj.is_superuser else (
+            account.get_role_display() if account else "Engineer"
+        )
+
+    def get_account_type(self, obj):
+        account = self._account(obj)
+        return account.account_type if account else "INDIVIDUAL"
+
+    def get_phone_number(self, obj):
+        account = self._account(obj)
+        return account.phone_number if account else ""
+
+    def get_organisation_name(self, obj):
+        account = self._account(obj)
+        return account.organisation_name if account else ""
+
+    def get_is_verified(self, obj):
+        account = self._account(obj)
+        return bool(account and account.is_verified)
+
+    def get_stakeholder_categories(self, obj):
+        account = self._account(obj)
+        return account.stakeholder_categories if account else []
+
+    def get_profile_data(self, obj):
+        account = self._account(obj)
+        return account.profile_data if account else {}
+
+    def get_service_preferences(self, obj):
+        account = self._account(obj)
+        return account.service_preferences if account else []
 
     class Meta:
         model = User
-        fields = ["id", "username", "email", "role", "role_display", "account_type", "phone_number", "organisation_name", "is_verified"]
+        fields = [
+            "id",
+            "username",
+            "first_name",
+            "last_name",
+            "email",
+            "role",
+            "role_display",
+            "account_type",
+            "phone_number",
+            "organisation_name",
+            "is_verified",
+            "stakeholder_categories",
+            "profile_data",
+            "service_preferences",
+        ]
         read_only_fields = fields
 
 

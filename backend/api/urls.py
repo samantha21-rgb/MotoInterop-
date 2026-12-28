@@ -10,6 +10,12 @@ from .views import WorkspaceMembersView
 from .views_mobility import (MobilityOverviewView, StationListCreateView, DriverProfileView, BookingListCreateView, BookingActionView, DriverLocationView, BookingLocationView, OTPRequestView, OTPVerifyView, SupportTicketView, NotificationListView, WalletView, MpesaSTKPushView, MpesaCallbackView, TripRatingView, MarketplaceView, FinanceOffersView, FinanceApplicationsView, BatteryPassportView, ServiceRecordsView, NotificationPreferencesView, MobilityAdminOverviewView, MobilityAdminReviewView)
 from rest_framework.throttling import ScopedRateThrottle
 
+from .access_views import (
+    SecurityRoleListView,
+    RoleAssignmentListCreateView,
+    RoleAssignmentRevokeView,
+)
+
 
 router=DefaultRouter()
 router.register("profiles",ProfileViewSet,basename="profiles")
@@ -54,4 +60,10 @@ path("auth/me/", MeView.as_view()),
  path("workspaces/",WorkspaceView.as_view()),path("workspaces/<int:workspace_id>/members/",WorkspaceMembersView.as_view()),path("dashboard/",DashboardView.as_view()),
  path("datasets/import/",DatasetUploadView.as_view()),path("simulations/",ProtocolSimulationView.as_view()),
  path("compliance/evidence/",ComplianceEvidenceView.as_view()),path("catalogue/schema/",CatalogueSchemaView.as_view()),path("",include(router.urls)),
+ path("access/roles/", SecurityRoleListView.as_view()),
+path("access/assignments/", RoleAssignmentListCreateView.as_view()),
+path(
+    "access/assignments/<int:assignment_id>/revoke/",
+    RoleAssignmentRevokeView.as_view(),
+),
 ]

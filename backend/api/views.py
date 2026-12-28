@@ -69,6 +69,7 @@ from .serializers import (
 )
 
 from .compatibility import run_compatibility
+from .access_control import has_permission
 
 logger = logging.getLogger(__name__)
 
@@ -323,13 +324,27 @@ def workspace_role(workspace, user):
 
 
 def can_write_workspace(workspace, user):
-    return workspace_role(workspace, user) in ("OWNER", "ENGINEER")
+    return has_permission(
+        user,
+        "workspace.write",
+        workspace=workspace,
+    )
 
 
-def can_review_workspace(workspace, user):
-    return workspace_role(workspace, user) == "OWNER"
+def can_manage_workspace_members(workspace, user):
+    return has_permission(
+        user,
+        "workspace.manage_members",
+        workspace=workspace,
+    )
 
 
+def can_review_profile_evidence(workspace, user):
+    return has_permission(
+        user,
+        "profile.review_evidence",
+        workspace=workspace,
+    )
 def parse_positive_id(value, field_name):
     if isinstance(value, bool):
         raise serializers.ValidationError({
@@ -992,11 +1007,109 @@ class PasswordResetConfirmView(APIView):
         )
 
 
+
 class MeView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
         return Response(UserSerializer(request.user).data)
+
+    def patch(self, request):
+        user = request.user
+        account = getattr(user, "motointerop_account", None)
+
+        allowed_user_fields = {"first_name", "last_name", "email"}
+        allowed_account_fields = {
+            "phone_number",
+            "organisation_name",
+            "account_type",
+            "stakeholder_categories",
+            "profile_data",
+            "service_preferences",
+        }
+
+        user_data = {
+            key: value
+            for key, value in request.data.items()
+            if key in allowed_user_fields
+        }
+
+        account_data = {
+            key: value
+            for key, value in request.data.items()
+            if key in allowed_account_fields
+        }
+
+        if "email" in user_data:
+            email = user_data["email"]
+            if not isinstance(email, str) or not email.strip():
+                return Response(
+                    {"email": ["A valid email address is required."]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            email = email.strip().lower()
+            try:
+                validate_email(email)
+            except DjangoValidationError:
+                return Response(
+                    {"email": ["Enter a valid email address."]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if User.objects.filter(email__iexact=email).exclude(pk=user.pk).exists():
+                return Response(
+                    {"email": ["This email address is already in use."]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            user_data["email"] = email
+
+        if "phone_number" in account_data:
+            value = account_data["phone_number"]
+            if not isinstance(value, str) or len(value) > 24:
+                return Response(
+                    {"phone_number": ["Invalid phone number."]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        if "account_type" in account_data:
+            if account_data["account_type"] not in dict(UserAccount.ACCOUNT_TYPES):
+                return Response(
+                    {"account_type": ["Invalid account type."]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        for field in ("stakeholder_categories", "service_preferences"):
+            if field in account_data and not isinstance(account_data[field], list):
+                return Response(
+                    {field: ["Expected a list."]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        if "profile_data" in account_data and not isinstance(
+            account_data["profile_data"], dict
+        ):
+            return Response(
+                {"profile_data": ["Expected an object."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            for field, value in user_data.items():
+                setattr(user, field, value)
+            if user_data:
+                user.save(update_fields=list(user_data.keys()))
+
+            if account_data:
+                if account is None:
+                    account = UserAccount.objects.create(user=user)
+                for field, value in account_data.items():
+                    setattr(account, field, value)
+                account.save(update_fields=list(account_data.keys()))
+
+        return Response(UserSerializer(user).data)
+
 
 
 # ============================================================
@@ -1078,7 +1191,7 @@ class WorkspaceMembersView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        if not can_review_workspace(workspace, request.user):
+        if not can_manage_workspace_members(workspace, request.user):
             return Response(
                 {"detail": "Only the workspace owner can manage membership."},
                 status=status.HTTP_403_FORBIDDEN,
@@ -1152,7 +1265,7 @@ class WorkspaceMembersView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        if not can_review_workspace(workspace, request.user):
+        if not can_manage_workspace_members(workspace, request.user):
             return Response(
                 {"detail": "Only the workspace owner can manage membership."},
                 status=status.HTTP_403_FORBIDDEN,
@@ -1315,7 +1428,7 @@ class ProfileViewSet(viewsets.ModelViewSet):
     def review_evidence(self, request, pk=None, evidence_id=None):
         profile = self.get_object()
 
-        if not can_review_workspace(profile.workspace, request.user):
+        if not can_review_profile_evidence(profile.workspace, request.user):
             return Response(
                 {"detail": "Only a workspace owner may review evidence."},
                 status=status.HTTP_403_FORBIDDEN,
@@ -1807,6 +1920,16 @@ class ContractViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"])
     def validate(self, request, pk=None):
         contract = self.get_object()
+
+        if not has_permission(
+            request.user,
+            "contract.validate",
+            workspace=contract.workspace,
+        ):
+            return Response(
+                {"detail": "You do not have permission to validate this contract."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         result = run_compatibility(
             contract.vehicle,
