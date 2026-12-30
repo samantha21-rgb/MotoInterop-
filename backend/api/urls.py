@@ -7,7 +7,7 @@ from rest_framework_simplejwt.views import (
 from .views import *
 from .views_extra import ProtocolSimulationView,ComplianceEvidenceView,CatalogueSchemaView
 from .views import WorkspaceMembersView
-from .views_mobility import (MobilityOverviewView, StationListCreateView, DriverProfileView, BookingListCreateView, BookingActionView, DriverLocationView, BookingLocationView, OTPRequestView, OTPVerifyView, SupportTicketView, NotificationListView, WalletView, MpesaSTKPushView, MpesaCallbackView, TripRatingView, MarketplaceView, FinanceOffersView, FinanceApplicationsView, BatteryPassportView, ServiceRecordsView, NotificationPreferencesView, MobilityAdminOverviewView, MobilityAdminReviewView)
+from .views_mobility import (MobilityOverviewView, StationListCreateView, DriverProfileView, BookingListCreateView, BookingActionView, DriverLocationView, BookingLocationView, OTPRequestView, OTPVerifyView, SupportTicketView, NotificationListView, WalletView, MpesaSTKPushView, MpesaCallbackView, TripRatingView, MarketplaceView, FinanceOffersView, FinanceApplicationsView, BatteryPassportView, ServiceRecordsView, NotificationPreferencesView, MobilityAdminOverviewView, MobilityAdminReviewView, NotificationDeliveryStatusView,)
 from rest_framework.throttling import ScopedRateThrottle
 
 from .access_views import (
@@ -34,6 +34,11 @@ urlpatterns=[
  path("mobility/otp/verify/",OTPVerifyView.as_view()),
  path("mobility/support/",SupportTicketView.as_view()),
  path("mobility/notifications/",NotificationListView.as_view()),
+ path(
+    "mobility/notifications/<int:notification_id>/delivery-status/",
+    NotificationDeliveryStatusView.as_view(),
+    name="notification-delivery-status",
+),
  path("mobility/notifications/preferences/",NotificationPreferencesView.as_view()),
  path("mobility/admin/overview/",MobilityAdminOverviewView.as_view()),
  path("mobility/admin/review/<str:kind>/<int:object_id>/",MobilityAdminReviewView.as_view()),

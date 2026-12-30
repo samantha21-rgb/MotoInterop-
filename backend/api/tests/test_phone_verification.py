@@ -7,7 +7,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from api.account_models import UserAccount
-from api.mobility_models import OTPChallenge
+from api.mobility_models import OTPChallenge, NotificationMessage
 
 
 User = get_user_model()
@@ -39,7 +39,10 @@ class PhoneVerificationTests(APITestCase):
     def request_verification_code(self):
         with patch(
             "api.views_mobility.deliver_sms",
-            return_value="DEMO",
+            return_value={
+    "id": "hashsms-test-001",
+    "success": True,
+},
         ), patch(
             "api.views_mobility.secrets.randbelow",
             return_value=123456,
@@ -71,6 +74,18 @@ class PhoneVerificationTests(APITestCase):
             check_password(self.test_code, challenge.code_hash)
         )
         self.assertIsNone(challenge.consumed_at)
+
+        notification = NotificationMessage.objects.get(
+            recipient=self.user,
+            channel="SMS",
+            subject="Phone verification",
+        )
+
+        self.assertEqual(notification.status, "SENT")
+        self.assertEqual(
+            notification.provider_reference,
+            "hashsms-test-001",
+        )
 
     def test_user_can_verify_phone_number(self):
         request_response = self.request_verification_code()
@@ -143,7 +158,10 @@ class PhoneVerificationTests(APITestCase):
     def test_new_code_invalidates_previous_code(self):
         with patch(
             "api.views_mobility.deliver_sms",
-            return_value="DEMO",
+            return_value={
+    "id": "hashsms-test-001",
+    "success": True,
+},
         ), patch(
             "api.views_mobility.secrets.randbelow",
             side_effect=[123456, 654321],

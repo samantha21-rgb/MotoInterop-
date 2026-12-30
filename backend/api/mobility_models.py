@@ -126,9 +126,13 @@ class NotificationMessage(models.Model):
     ]
     STATUSES = [
         ("QUEUED", "Queued"),
-        ("SENT", "Sent"),
+        ("SENT", "Sent to provider"),
+        ("DELIVERED", "Delivered"),
         ("FAILED", "Failed"),
-        ("DEMO", "Demo only")
+        ("REJECTED", "Rejected"),
+        ("EXPIRED", "Expired"),
+        ("BLACKLISTED", "Blacklisted"),
+        ("DEMO", "Demo only"),
     ]
 
     recipient = models.ForeignKey(
@@ -139,7 +143,11 @@ class NotificationMessage(models.Model):
     channel = models.CharField(max_length=12, choices=CHANNELS)
     subject = models.CharField(max_length=180, blank=True)
     body = models.TextField()
-    status = models.CharField(max_length=10, choices=STATUSES, default="QUEUED")
+    status = models.CharField(
+    max_length=12,
+    choices=STATUSES,
+    default="QUEUED",
+)
     provider_reference = models.CharField(max_length=160, blank=True)
 
     deduplication_key = models.CharField(

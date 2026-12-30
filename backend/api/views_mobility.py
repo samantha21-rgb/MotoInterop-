@@ -18,20 +18,142 @@ from .mobility_models import (MobilityStation, DriverProfile, MobilityBooking, D
 
 
 
+def normalize_kenyan_phone(phone):
+    digits = "".join(
+        character for character in str(phone)
+        if character.isdigit()
+    )
+
+    if len(digits) == 10 and digits.startswith(("07", "01")):
+        digits = "254" + digits[1:]
+
+    if (
+        len(digits) != 12
+        or not digits.startswith(("2547", "2541"))
+    ):
+        raise ValueError("A valid Kenyan mobile number is required.")
+
+    return digits
+
+
 def deliver_sms(phone, message):
-    username = getattr(settings, "AT_USERNAME", "")
-    api_key = getattr(settings, "AT_API_KEY", "")
-    if not username or not api_key:
-        if settings.DEBUG:
-            print(f"[MotoInterop DEMO SMS] to={phone} message={message}")
-            return "DEMO"
-        raise RuntimeError("SMS provider is not configured.")
-    endpoint = "https://api.sandbox.africastalking.com/version1/messaging" if getattr(settings,"AT_ENVIRONMENT","sandbox")=="sandbox" else "https://api.africastalking.com/version1/messaging"
-    payload = urllib.parse.urlencode({"username":username,"to":phone,"message":message,
-        **({"from":settings.AT_SENDER_ID} if getattr(settings,"AT_SENDER_ID","") else {})}).encode()
-    req=urllib.request.Request(endpoint,data=payload,headers={"apiKey":api_key,"Accept":"application/json"})
-    with urllib.request.urlopen(req,timeout=15) as response:
-        return response.read().decode("utf-8","replace")
+    api_key = os.getenv("HASHBACK_SMS_API_KEY", "").strip()
+
+    if not api_key:
+        raise RuntimeError("HashBack SMS API key is not configured.")
+
+    base_url = os.getenv(
+        "HASHBACK_SMS_API_URL",
+        "https://api.hashback.co.ke",
+    ).rstrip("/")
+
+    url = f"{base_url}/sms/send"
+
+    recipient = normalize_kenyan_phone(phone)
+
+    payload = {
+        "to": recipient,
+        "message": str(message),
+    }
+
+    # Only specify a sender when an approved custom sender is configured.
+    sender_id = os.getenv("HASHBACK_SMS_SENDER_ID", "").strip()
+
+    if sender_id:
+        payload["sender_id"] = sender_id
+
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            result = json.loads(
+                response.read().decode("utf-8")
+            )
+
+            if response.status not in (200, 201):
+                raise RuntimeError("HashBack SMS request was not accepted.")
+
+    except urllib.error.HTTPError as error:
+        error_body = error.read().decode("utf-8", "replace")
+        raise RuntimeError(
+            f"HashBack SMS rejected the request: HTTP {error.code}. "
+            f"{error_body[:500]}"
+        ) from error
+
+    except urllib.error.URLError as error:
+        raise RuntimeError(
+            "Could not connect to HashBack SMS."
+        ) from error
+
+    if not result.get("success") or not result.get("id"):
+        raise RuntimeError(
+            result.get("message", "HashBack did not accept the SMS.")
+        )
+
+    return result
+
+
+def get_sms_delivery_status(message_id):
+    api_key = os.getenv("HASHBACK_SMS_API_KEY", "").strip()
+
+    if not api_key:
+        raise RuntimeError("HashBack SMS API key is not configured.")
+
+    if not message_id:
+        raise ValueError("A provider message ID is required.")
+
+    base_url = os.getenv(
+        "HASHBACK_SMS_API_URL",
+        "https://api.hashback.co.ke",
+    ).rstrip("/")
+
+    query = urllib.parse.urlencode({"id": message_id})
+
+    url = f"{base_url}/sms/status?{query}"
+
+    request = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Accept": "application/json",
+        },
+        method="GET",
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            result = json.loads(
+                response.read().decode("utf-8")
+            )
+
+            if response.status != 200:
+                raise RuntimeError(
+                    "HashBack status lookup failed."
+                )
+
+            return result
+
+    except urllib.error.HTTPError as error:
+        error_body = error.read().decode("utf-8", "replace")
+        raise RuntimeError(
+            f"HashBack status lookup failed: HTTP {error.code}. "
+            f"{error_body[:500]}"
+        ) from error
+
+    except urllib.error.URLError as error:
+        raise RuntimeError(
+            "Could not connect to HashBack status service."
+        ) from error
+
 
 class OTPThrottle(UserRateThrottle):
     rate = "10/hour"
@@ -629,7 +751,8 @@ class OTPRequestView(APIView):
                 channel="SMS",
                 subject=message_subject,
                 body="A security code was requested.",
-                status="DEMO" if delivery == "DEMO" else "SENT"
+                status="SENT",
+                provider_reference=delivery["id"],
             )
 
         except Exception:
@@ -877,9 +1000,10 @@ def dispatch_user_message(user, channel, subject, body):
     try:
         if channel=="IN_APP":
             status_value="SENT"
-        elif channel=="SMS":
-            result=deliver_sms(account.phone_number,body)
-            status_value="DEMO" if result=="DEMO" else "SENT"
+        elif channel == "SMS":
+            result = deliver_sms(account.phone_number, body)
+            provider_ref = result["id"]
+            status_value = "SENT"
         elif channel=="EMAIL":
             send_mail(subject,body,settings.DEFAULT_FROM_EMAIL,[user.email],fail_silently=False)
             status_value="SENT"
@@ -905,17 +1029,73 @@ def dispatch_user_message(user, channel, subject, body):
 
 
 class NotificationPreferencesView(APIView):
-    permission_classes=[IsAuthenticated]
-    def get(self,request):
-        account=getattr(request.user,"motointerop_account",None)
-        if not account: return Response({"detail":"Account profile not found."},status=404)
-        return Response({"sms_opt_in":account.sms_opt_in,"email_opt_in":account.email_opt_in,"whatsapp_opt_in":account.whatsapp_opt_in})
-    def patch(self,request):
-        account=getattr(request.user,"motointerop_account",None)
-        if not account: return Response({"detail":"Account profile not found."},status=404)
-        for field in ["sms_opt_in","email_opt_in","whatsapp_opt_in"]:
-            if field in request.data: setattr(account,field,bool(request.data[field]))
-        account.save(update_fields=["sms_opt_in","email_opt_in","whatsapp_opt_in"])
+    permission_classes = [IsAuthenticated]
+
+    PREFERENCE_FIELDS = (
+        "sms_opt_in",
+        "email_opt_in",
+        "whatsapp_opt_in",
+    )
+
+    def get(self, request):
+        account = getattr(
+            request.user,
+            "motointerop_account",
+            None,
+        )
+
+        if not account:
+            return Response(
+                {"detail": "Account profile not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        return Response({
+            field: getattr(account, field)
+            for field in self.PREFERENCE_FIELDS
+        })
+
+    def patch(self, request):
+        account = getattr(
+            request.user,
+            "motointerop_account",
+            None,
+        )
+
+        if not account:
+            return Response(
+                {"detail": "Account profile not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        updates = {}
+        errors = {}
+
+        for field in self.PREFERENCE_FIELDS:
+            if field not in request.data:
+                continue
+
+            value = request.data[field]
+
+            if not isinstance(value, bool):
+                errors[field] = [
+                    "Expected a boolean value: true or false."
+                ]
+            else:
+                updates[field] = value
+
+        if errors:
+            return Response(
+                errors,
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if updates:
+            for field, value in updates.items():
+                setattr(account, field, value)
+
+            account.save(update_fields=list(updates.keys()))
+
         return self.get(request)
 
 
@@ -1012,6 +1192,45 @@ def _normalise_ke_phone(value):
     if phone.startswith("0"):
         phone = "254" + phone[1:]
     return phone
+
+class NotificationDeliveryStatusView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, notification_id):
+        notification = NotificationMessage.objects.filter(
+            pk=notification_id,
+            recipient=request.user,
+            channel="SMS",
+        ).first()
+
+        if not notification:
+            return Response(
+                {"detail": "SMS notification not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if not notification.provider_reference:
+            return Response(
+                {"detail": "No provider message reference exists."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        try:
+            provider_result = get_sms_delivery_status(
+                notification.provider_reference
+            )
+        except Exception:
+            return Response(
+                {"detail": "Unable to retrieve SMS delivery status."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        return Response({
+            "notification_id": notification.id,
+            "provider_reference": notification.provider_reference,
+            "recorded_status": notification.status,
+            "provider_response": provider_result,
+        })
 
 
 class MpesaSTKPushView(APIView):
