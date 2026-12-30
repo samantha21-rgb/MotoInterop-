@@ -160,7 +160,7 @@ class BookingListCreateView(APIView):
     def post(self, request):
         account = getattr(request.user, "motointerop_account", None)
 
-        if not account or not account.is_verified:
+        if not account or not account.phone_verified:
             return Response(
                 {"detail": "Verify your mobile number before requesting a ride."},
                 status=403
@@ -560,7 +560,7 @@ class OTPRequestView(APIView):
                 account.phone_number if account else ""
             ).strip()
 
-            if not account or not account.is_verified or not phone:
+            if not account or not account.phone_verified or not phone:
                 return Response(
                     {"detail": "A verified phone number is required."},
                     status=403
@@ -582,6 +582,12 @@ class OTPRequestView(APIView):
                 status=400
             )
 
+        if purpose == "PHONE_VERIFY":
+            OTPChallenge.objects.filter(
+                user=request.user,
+                purpose="PHONE_VERIFY",
+                consumed_at__isnull=True,
+            ).update(consumed_at=now)
         code = f"{secrets.randbelow(1000000):06d}"
         code_hash = make_password(code)
         expires_at = now + timedelta(minutes=5)
@@ -726,12 +732,23 @@ class OTPVerifyView(APIView):
                     request.user, "motointerop_account", None
                 )
 
-                if account:
-                    account.phone_number = challenge.phone_number
-                    account.is_verified = True
-                    account.save(
-                        update_fields=["phone_number", "is_verified"]
+                if account is None:
+                    return Response(
+                        {"detail": "Account profile not found."},
+                        status=400
                     )
+
+                account.phone_number = challenge.phone_number
+                account.phone_verified = True
+                account.is_verified = True
+
+                account.save(
+                    update_fields=[
+                        "phone_number",
+                        "phone_verified",
+                        "is_verified",
+                    ]
+                )
 
             return Response({
                 "verified": True,

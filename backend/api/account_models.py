@@ -20,8 +20,14 @@ class UserAccount(models.Model):
     organisation_name=models.CharField(max_length=180,blank=True)
     is_verified=models.BooleanField(default=False)
     email_verified=models.BooleanField(default=False)
+    phone_verified=models.BooleanField(default=False)
     stakeholder_categories=models.JSONField(default=list,blank=True)
     profile_data=models.JSONField(default=dict,blank=True)
+    profile_photo = models.ImageField(
+    upload_to="profile_photos/",
+    blank=True,
+    null=True
+)
     service_preferences=models.JSONField(default=list,blank=True)
     sms_opt_in=models.BooleanField(default=False)
     email_opt_in=models.BooleanField(default=False)

@@ -5,6 +5,10 @@ from rest_framework.test import APITestCase
 
 from api.account_models import UserAccount
 
+from django.core.files.uploadedfile import SimpleUploadedFile
+from PIL import Image
+from io import BytesIO
+
 
 User = get_user_model()
 
@@ -118,3 +122,140 @@ class AccountProfileAPITests(APITestCase):
 
         self.user.refresh_from_db()
         self.assertEqual(self.user.email, "profile@example.com")
+
+    def create_test_image(self):
+        image = Image.new("RGB", (100, 100), color="blue")
+        buffer = BytesIO()
+        image.save(buffer, format="JPEG")
+        buffer.seek(0)
+
+        return SimpleUploadedFile(
+            "profile.jpg",
+            buffer.read(),
+            content_type="image/jpeg"
+        )
+
+    def test_user_can_upload_profile_photo(self):
+        photo = self.create_test_image()
+
+        response = self.client.post(
+            "/api/auth/me/profile-photo/",
+            {"profile_photo": photo},
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.account.refresh_from_db()
+        self.assertTrue(self.account.profile_photo)
+
+    def test_profile_photo_over_5mb_is_rejected(self):
+        photo = SimpleUploadedFile(
+            "large.jpg",
+            b"x" * (5 * 1024 * 1024 + 1),
+            content_type="image/jpeg",
+        )
+
+        response = self.client.post(
+            "/api/auth/me/profile-photo/",
+            {"profile_photo": photo},
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_invalid_profile_photo_is_rejected(self):
+        photo = SimpleUploadedFile(
+            "invalid.jpg",
+            b"this is not an image",
+            content_type="image/jpeg",
+        )
+
+        response = self.client.post(
+            "/api/auth/me/profile-photo/",
+            {"profile_photo": photo},
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_changing_email_resets_email_verification_only(self):
+        self.account.email_verified = True
+        self.account.phone_verified = True
+        self.account.is_verified = True
+        self.account.save()
+
+        response = self.client.patch(
+            self.url,
+            {"email": "newprofile@example.com"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.user.refresh_from_db()
+        self.account.refresh_from_db()
+
+        self.assertEqual(self.user.email, "newprofile@example.com")
+        self.assertFalse(self.account.email_verified)
+        self.assertTrue(self.account.phone_verified)
+        self.assertTrue(self.account.is_verified)
+
+    def test_updating_other_profile_fields_preserves_verification(self):
+        self.account.email_verified = True
+        self.account.is_verified = True
+        self.account.save()
+
+        response = self.client.patch(
+            self.url,
+            {"first_name": "Updated"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.account.refresh_from_db()
+
+        self.assertTrue(self.account.email_verified)
+        self.assertTrue(self.account.is_verified)
+
+    def test_changing_phone_resets_phone_verification_only(self):
+        self.account.email_verified = True
+        self.account.phone_verified = True
+        self.account.is_verified = True
+        self.account.save()
+
+        response = self.client.patch(
+            self.url,
+            {"phone_number": "0723456789"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.account.refresh_from_db()
+
+        self.assertEqual(self.account.phone_number, "0723456789")
+        self.assertFalse(self.account.phone_verified)
+        self.assertFalse(self.account.is_verified)
+        self.assertTrue(self.account.email_verified)
+
+    def test_submitting_same_phone_preserves_verification(self):
+        self.account.email_verified = True
+        self.account.phone_verified = True
+        self.account.is_verified = True
+        self.account.save()
+
+        response = self.client.patch(
+            self.url,
+            {"phone_number": "0712345678"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.account.refresh_from_db()
+
+        self.assertTrue(self.account.phone_verified)
+        self.assertTrue(self.account.is_verified)
+        self.assertTrue(self.account.email_verified)

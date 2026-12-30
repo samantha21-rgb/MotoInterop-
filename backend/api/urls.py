@@ -57,6 +57,11 @@ path("auth/email-verification/confirm/", EmailVerificationConfirmView.as_view())
 path("auth/mfa/enrol/", MFAEnrollmentView.as_view()),
 path("auth/mfa/confirm/", MFAConfirmEnrollmentView.as_view()),
 path("auth/me/", MeView.as_view()),
+path(
+    "auth/me/profile-photo/",
+    ProfilePhotoUploadView.as_view(),
+    name="profile-photo-upload"
+),
  path("workspaces/",WorkspaceView.as_view()),path("workspaces/<int:workspace_id>/members/",WorkspaceMembersView.as_view()),path("dashboard/",DashboardView.as_view()),
  path("datasets/import/",DatasetUploadView.as_view()),path("simulations/",ProtocolSimulationView.as_view()),
  path("compliance/evidence/",ComplianceEvidenceView.as_view()),path("catalogue/schema/",CatalogueSchemaView.as_view()),path("",include(router.urls)),

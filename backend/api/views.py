@@ -38,6 +38,7 @@ from django.contrib.auth import authenticate
 from rest_framework import generics, status, viewsets, serializers
 from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -475,76 +476,18 @@ class RegisterView(APIView):
             with transaction.atomic():
                 user = User.objects.create_user(
                     username=username,
-                    password=password,
                     email=email,
-                    first_name=str(request.data.get("first_name", ""))[:150],
-                    last_name=str(request.data.get("last_name", ""))[:150],
-                    is_active=False,
+                    password=password,
                 )
-
-                workspace = Workspace.objects.create(
-                    name=f"{username}'s workspace",
-                    owner=user,
-                )
-                requested_role = str(request.data.get("role", "ENGINEER")).upper()
-                allowed_roles = {choice[0] for choice in UserAccount.ROLE_CHOICES if choice[0] not in {"PLATFORM_ADMIN"}}
-                account_role = requested_role if requested_role in allowed_roles else "ENGINEER"
-                UserAccount.objects.create(
-                    user=user,
-                    role=account_role,
-                    account_type="ORGANISATION" if str(request.data.get("account_type","")).upper() in {"ORGANISATION","ORGANIZATION"} else "INDIVIDUAL",
-                    phone_number=str(request.data.get("phone_number",""))[:24],
-                    organisation_name=str(request.data.get("organisation_name",""))[:180],
-                    stakeholder_categories=request.data.get("stakeholder_categories",[]) if isinstance(request.data.get("stakeholder_categories",[]),list) else [],
-                    profile_data=request.data.get("profile_data",{}) if isinstance(request.data.get("profile_data",{}),dict) else {},
-                    service_preferences=request.data.get("service_preferences",[]) if isinstance(request.data.get("service_preferences",[]),list) else [],
-                    sms_opt_in=bool(request.data.get("sms_opt_in",False)),
-                    email_opt_in=bool(request.data.get("email_opt_in",False)),
-                    whatsapp_opt_in=bool(request.data.get("whatsapp_opt_in",False)),
-                )
-
+                UserAccount.objects.create(user=user)
         except Exception:
             return Response(
-                {"detail": "Registration could not be completed."},
+                {"detail": "Unable to create account."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        uid = urlsafe_base64_encode(force_bytes(user.pk))
-        token = email_verification_token.make_token(user)
-
-        verification_url = (
-            f"{os.getenv('FRONTEND_URL', 'http://localhost:5173')}"
-            f"/verify-email?uid={uid}&token={token}"
-        )
-
-        message = (
-            f"Hello {user.first_name or user.username},\n\n"
-            "Welcome to MotoInterop.\n\n"
-            "Please verify your email address by opening this link:\n"
-            f"{verification_url}\n\n"
-            "This verification link expires after one hour and can only be used once.\n"
-            "If you did not create this account, you can ignore this email."
-        )
-
-        try:
-            send_mail(
-                subject="MotoInterop - Verify Your Email",
-                message=message,
-                from_email=settings.DEFAULT_FROM_EMAIL,
-                recipient_list=[user.email],
-                fail_silently=False,
-            )
-        except Exception:
-            import logging
-            logging.getLogger(__name__).exception(
-                "Registration verification email delivery failed."
-            )
-
         return Response(
-            {
-                "user": UserSerializer(user).data,
-                "workspace_id": workspace.id,
-            },
+            UserSerializer(user).data,
             status=status.HTTP_201_CREATED,
         )
 
@@ -1096,20 +1039,103 @@ class MeView(APIView):
             )
 
         with transaction.atomic():
+            email_changed = (
+                "email" in user_data
+                and user_data["email"].lower() != user.email.lower()
+            )
+
+            existing_phone = account.phone_number if account else ""
+
+            phone_changed = (
+                "phone_number" in account_data
+                and account_data["phone_number"] != existing_phone
+            )
+
             for field, value in user_data.items():
                 setattr(user, field, value)
+
             if user_data:
                 user.save(update_fields=list(user_data.keys()))
 
-            if account_data:
+            if account_data or email_changed:
                 if account is None:
                     account = UserAccount.objects.create(user=user)
+
                 for field, value in account_data.items():
                     setattr(account, field, value)
-                account.save(update_fields=list(account_data.keys()))
+
+                if email_changed:
+                    account.email_verified = False
+
+                if phone_changed:
+                    account.phone_verified = False
+                    account.is_verified = False
+
+                    from .mobility_models import OTPChallenge
+
+                    OTPChallenge.objects.filter(
+                        user=user,
+                        purpose="PHONE_VERIFY",
+                        consumed_at__isnull=True,
+                    ).update(
+                        consumed_at=timezone.now()
+                    )
+
+                update_fields = set(account_data.keys())
+
+                if email_changed:
+                    update_fields.add("email_verified")
+
+                if phone_changed:
+                    update_fields.update([
+                        "phone_verified",
+                        "is_verified",
+                    ])
+
+                account.save(update_fields=list(update_fields))
 
         return Response(UserSerializer(user).data)
 
+
+class ProfilePhotoUploadView(APIView):
+    permission_classes = [IsAuthenticated]
+    parser_classes = (MultiPartParser, FormParser)
+
+    def post(self, request):
+        from PIL import Image, UnidentifiedImageError
+
+        photo = request.FILES.get("profile_photo")
+
+        if not photo:
+            return Response(
+                {"detail": "No profile photo was provided."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if photo.size > 5 * 1024 * 1024:
+            return Response(
+                {"detail": "Profile photo must not exceed 5 MB."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            image = Image.open(photo)
+            image.verify()
+            photo.seek(0)
+        except (UnidentifiedImageError, OSError, ValueError):
+            return Response(
+                {"detail": "Please upload a valid image."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        account, _ = UserAccount.objects.get_or_create(user=request.user)
+        account.profile_photo = photo
+        account.save(update_fields=["profile_photo"])
+
+        return Response(
+            UserSerializer(request.user).data,
+            status=status.HTTP_200_OK
+        )
 
 
 # ============================================================

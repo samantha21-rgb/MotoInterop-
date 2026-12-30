@@ -25,9 +25,11 @@ class UserSerializer(serializers.ModelSerializer):
     phone_number = serializers.SerializerMethodField()
     organisation_name = serializers.SerializerMethodField()
     is_verified = serializers.SerializerMethodField()
+    phone_verified = serializers.SerializerMethodField()
     stakeholder_categories = serializers.SerializerMethodField()
     profile_data = serializers.SerializerMethodField()
     service_preferences = serializers.SerializerMethodField()
+    profile_photo = serializers.ImageField(read_only=True)
 
     def _account(self, obj):
         try:
@@ -62,6 +64,10 @@ class UserSerializer(serializers.ModelSerializer):
     def get_is_verified(self, obj):
         account = self._account(obj)
         return bool(account and account.is_verified)
+    
+    def get_phone_verified(self, obj):
+        account = self._account(obj)
+        return bool(account and account.phone_verified)
 
     def get_stakeholder_categories(self, obj):
         account = self._account(obj)
@@ -89,8 +95,10 @@ class UserSerializer(serializers.ModelSerializer):
             "phone_number",
             "organisation_name",
             "is_verified",
+            "phone_verified",
             "stakeholder_categories",
             "profile_data",
+            "profile_photo",
             "service_preferences",
         ]
         read_only_fields = fields
