@@ -867,7 +867,19 @@ class ProfileEvidence(models.Model):
 
 
 # Mobility ecosystem models
-from .mobility_models import (MobilityStation, DriverProfile, MobilityBooking, DriverLocationPing, OTPChallenge, NotificationMessage, SupportTicket, WalletTransaction, MpesaPayment)
+
+from .mobility_models import (
+    MobilityStation,
+    DriverProfile,
+    MobilityBooking,
+    DriverLocationPing,
+    OTPChallenge,
+    NotificationMessage,
+    WhatsAppInboundMessage,
+    SupportTicket,
+    WalletTransaction,
+    MpesaPayment,
+)
 
 from .account_models import UserAccount
 

@@ -7,7 +7,7 @@ from rest_framework_simplejwt.views import (
 from .views import *
 from .views_extra import ProtocolSimulationView,ComplianceEvidenceView,CatalogueSchemaView
 from .views import WorkspaceMembersView
-from .views_mobility import (MobilityOverviewView, StationListCreateView, DriverProfileView, BookingListCreateView, BookingActionView, DriverLocationView, BookingLocationView, OTPRequestView, OTPVerifyView, SupportTicketView, NotificationListView, WalletView, MpesaSTKPushView, MpesaCallbackView, TripRatingView, MarketplaceView, FinanceOffersView, FinanceApplicationsView, BatteryPassportView, ServiceRecordsView, NotificationPreferencesView, MobilityAdminOverviewView, MobilityAdminReviewView, NotificationDeliveryStatusView,)
+from .views_mobility import (MobilityOverviewView, StationListCreateView, DriverProfileView, BookingListCreateView, BookingActionView, DriverLocationView, BookingLocationView, OTPRequestView, OTPVerifyView, SupportTicketView, WhatsAppWebhookView, WhatsAppInboxView, NotificationListView, WalletView, MpesaSTKPushView, MpesaCallbackView, TripRatingView, MarketplaceView, FinanceOffersView, FinanceApplicationsView, BatteryPassportView, ServiceRecordsView, NotificationPreferencesView, MobilityAdminOverviewView, MobilityAdminReviewView, NotificationDeliveryStatusView,)
 from rest_framework.throttling import ScopedRateThrottle
 
 from .access_views import (
@@ -22,6 +22,16 @@ router.register("profiles",ProfileViewSet,basename="profiles")
 router.register("analyses",AnalysisViewSet,basename="analyses")
 router.register("contracts",ContractViewSet,basename="contracts")
 urlpatterns=[
+path(
+    "webhooks/whatsapp/",
+    WhatsAppWebhookView.as_view(),
+    name="whatsapp-webhook",
+),
+path(
+    "mobility/whatsapp/inbox/",
+    WhatsAppInboxView.as_view(),
+    name="whatsapp-inbox",
+),
  path("mobility/overview/",MobilityOverviewView.as_view()),
  path("mobility/stations/",StationListCreateView.as_view()),
  path("mobility/driver-profile/",DriverProfileView.as_view()),

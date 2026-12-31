@@ -1,6 +1,8 @@
 
-import hashlib, secrets, urllib.parse, urllib.request, urllib.error, base64, json, os
-from datetime import timedelta
+import hashlib,  hmac, secrets, urllib.parse, urllib.request, urllib.error, base64, json, os
+from datetime import timedelta, datetime, timezone as dt_timezone
+from django.http import HttpResponse
+from .account_models import UserAccount
 from decimal import Decimal
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -14,7 +16,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.throttling import UserRateThrottle
 from .mobility_models import (MobilityStation, DriverProfile, MobilityBooking, DriverLocationPing,
-    OTPChallenge, NotificationMessage, SupportTicket, WalletTransaction, MpesaPayment, TripRating)
+    OTPChallenge, WhatsAppInboundMessage, NotificationMessage, SupportTicket, WalletTransaction, MpesaPayment, TripRating)
 
 
 
@@ -2048,3 +2050,265 @@ class MobilityAdminReviewView(APIView):
             obj.is_verified=action=="APPROVE"; obj.is_active=action=="APPROVE"; obj.save(update_fields=["is_verified","is_active"])
         else: return Response({"detail":"Unsupported review type."},status=400)
         return Response({"id":obj.id,"kind":kind,"action":action})
+
+
+def find_whatsapp_user(sender_wa_id):
+    """
+    Find a MotoInterop account matching a WhatsApp sender ID.
+    Supports Kenyan local and international phone formats.
+    """
+    sender = str(sender_wa_id).strip()
+
+    candidates = {sender, f"+{sender}"}
+
+    if sender.startswith("254") and len(sender) == 12:
+        candidates.add("0" + sender[3:])
+
+    if sender.startswith("0") and len(sender) == 10:
+        candidates.add("254" + sender[1:])
+
+    account = (
+        UserAccount.objects
+        .select_related("user")
+        .filter(phone_number__in=candidates)
+        .first()
+    )
+
+    return account.user if account else None
+
+
+def extract_whatsapp_message(message):
+    """Extract supported incoming WhatsApp message content."""
+    raw_type = message.get("type", "OTHER").upper()
+
+    type_mapping = {
+        "TEXT": "TEXT",
+        "IMAGE": "IMAGE",
+        "VIDEO": "VIDEO",
+        "AUDIO": "AUDIO",
+        "DOCUMENT": "DOCUMENT",
+        "LOCATION": "LOCATION",
+        "CONTACTS": "CONTACTS",
+        "INTERACTIVE": "INTERACTIVE",
+    }
+
+    message_type = type_mapping.get(raw_type, "OTHER")
+
+    text_body = ""
+    media_id = ""
+
+    if raw_type == "TEXT":
+        text_body = message.get("text", {}).get("body", "")
+
+    elif raw_type in {"IMAGE", "VIDEO", "AUDIO", "DOCUMENT"}:
+        media_id = message.get(raw_type.lower(), {}).get("id", "")
+        text_body = message.get(raw_type.lower(), {}).get("caption", "")
+
+    elif raw_type == "LOCATION":
+        location = message.get("location", {})
+        text_body = json.dumps({
+            "latitude": location.get("latitude"),
+            "longitude": location.get("longitude"),
+            "name": location.get("name"),
+            "address": location.get("address"),
+        })
+
+    elif raw_type == "INTERACTIVE":
+        interactive = message.get("interactive", {})
+
+        reply = (
+            interactive.get("button_reply")
+            or interactive.get("list_reply")
+            or {}
+        )
+
+        text_body = reply.get("title") or reply.get("id", "")
+
+    elif raw_type == "CONTACTS":
+        text_body = "Contact shared through WhatsApp."
+
+    return message_type, text_body, media_id
+
+
+class WhatsAppWebhookView(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        mode = request.query_params.get("hub.mode", "")
+        token = request.query_params.get("hub.verify_token", "")
+        challenge = request.query_params.get("hub.challenge", "")
+
+        expected_token = os.getenv(
+            "META_WEBHOOK_VERIFY_TOKEN",
+            "",
+        )
+
+        if (
+            not expected_token
+            or mode != "subscribe"
+            or not token
+            or not secrets.compare_digest(token, expected_token)
+        ):
+            return HttpResponse("Forbidden", status=403)
+
+        return HttpResponse(
+            challenge,
+            content_type="text/plain",
+            status=200,
+        )
+
+    def post(self, request):
+        app_secret = os.getenv("META_APP_SECRET", "")
+
+        if not app_secret:
+            return Response(
+                {"detail": "Webhook signature verification is not configured."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        signature = request.headers.get(
+            "X-Hub-Signature-256",
+            "",
+        )
+
+        expected_signature = (
+            "sha256="
+            + hmac.new(
+                app_secret.encode("utf-8"),
+                request.body,
+                hashlib.sha256,
+            ).hexdigest()
+        )
+
+        if not signature or not hmac.compare_digest(
+            signature,
+            expected_signature,
+        ):
+            return Response(
+                {"detail": "Invalid webhook signature."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        try:
+            payload = json.loads(request.body.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return Response(
+                {"detail": "Invalid JSON payload."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if payload.get("object") != "whatsapp_business_account":
+            return Response(
+                {"status": "ignored"},
+                status=status.HTTP_200_OK,
+            )
+
+        expected_waba_id = os.getenv(
+            "META_WHATSAPP_BUSINESS_ACCOUNT_ID", ""
+        )
+        expected_phone_number_id = os.getenv(
+            "META_WHATSAPP_PHONE_NUMBER_ID", ""
+        )
+
+        if not expected_waba_id or not expected_phone_number_id:
+            return Response(
+                {"detail": "WhatsApp account scope is not configured."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        with transaction.atomic():
+            for entry in payload.get("entry", []):
+                if str(entry.get("id", "")) != expected_waba_id:
+                    continue
+
+                for change in entry.get("changes", []):
+                    value = change.get("value", {})
+
+                    if change.get("field") != "messages":
+                        continue
+
+                    metadata = value.get("metadata", {})
+                    phone_number_id = metadata.get(
+                        "phone_number_id", ""
+                    )
+
+                    if str(phone_number_id) != expected_phone_number_id:
+                        continue
+
+                    contacts = {
+                        contact.get("wa_id"): contact.get(
+                            "profile", {}
+                        ).get("name", "")
+                        for contact in value.get("contacts", [])
+                    }
+
+                    for message in value.get("messages", []):
+                        message_id = message.get("id")
+                        sender = message.get("from")
+
+                        if not message_id or not sender:
+                            continue
+
+                        message_type, text_body, media_id = (
+                            extract_whatsapp_message(message)
+                        )
+
+                        timestamp = message.get("timestamp")
+                        provider_timestamp = None
+
+                        if timestamp:
+                            try:
+                                provider_timestamp = datetime.fromtimestamp(
+                                    int(timestamp),
+                                    tz=dt_timezone.utc,
+                                )
+                            except (ValueError, TypeError, OverflowError):
+                                provider_timestamp = None
+
+                        WhatsAppInboundMessage.objects.get_or_create(
+                            provider_message_id=message_id,
+                            defaults={
+                                "sender_wa_id": sender,
+                                "sender_name": contacts.get(sender, ""),
+                                "phone_number_id": phone_number_id,
+                                "message_type": message_type,
+                                "text_body": text_body,
+                                "media_id": media_id,
+                                "provider_timestamp": provider_timestamp,
+                                "user": find_whatsapp_user(sender),
+                            },
+                        )
+
+        return Response(
+            {"status": "received"},
+            status=status.HTTP_200_OK,
+        )
+
+class WhatsAppInboxView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        messages = (
+            WhatsAppInboundMessage.objects
+            .filter(user=request.user)
+            .order_by("-created_at")[:100]
+        )
+
+        return Response({
+            "count": len(messages),
+            "messages": [
+                {
+                    "id": message.id,
+                    "provider_message_id": message.provider_message_id,
+                    "sender": message.sender_wa_id,
+                    "sender_name": message.sender_name,
+                    "message_type": message.message_type,
+                    "text": message.text_body,
+                    "media_id": message.media_id,
+                    "received_at": message.provider_timestamp,
+                    "created_at": message.created_at,
+                }
+                for message in messages
+            ],
+        })

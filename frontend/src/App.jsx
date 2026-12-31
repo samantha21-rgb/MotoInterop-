@@ -48,8 +48,10 @@ import {
   Search,
   GitCompare,
   Heart,
+  MessageCircle,
 } from "lucide-react";
 import api from "./api";
+import WhatsAppInbox from "./components/WhatsAppInbox";
 
 const Auth = createContext(null);
 export const useAuth = () => useContext(Auth);
@@ -278,6 +280,7 @@ function Shell({ children }) {
   };
 
   const accountLinks = [
+    ["/whatsapp-inbox", "WhatsApp Inbox", MessageCircle],
     ["/notifications", "Notifications", Bell],
     ["/support", "Help & support", Users],
     ["/copilot", "AI Copilot", Bot],
@@ -325,6 +328,7 @@ function Shell({ children }) {
     "/services": "Maintenance & service records",
     "/copilot": "MotoInterop Copilot",
     "/notifications": "Notifications & preferences",
+    "/whatsapp-inbox": "WhatsApp Inbox",
     "/admin": "Control centre",
     "/platform-admin": "Platform operations",
     "/manufacturer": "Manufacturer workspace",
@@ -3509,6 +3513,7 @@ function AppRoutes() {
       <Route path="/services" element={<ServiceRecordsDashboard />} />
       <Route path="/copilot" element={<CopilotDashboard />} />
       <Route path="/notifications" element={<NotificationsDashboard />} />
+      <Route path="/whatsapp-inbox" element={<WhatsAppInbox />} />
       <Route path="/admin" element={<AdminControlCentre />} />
       <Route path="/rider" element={<RiderDashboard />} />
       <Route path="/station-operator" element={<StationOperatorDashboard />} />
@@ -4012,7 +4017,7 @@ function AdminControlCentre() {
           <h3>Communication centre</h3>
           <p>Manage communication providers, consent, templates and delivery records. Configure secrets in backend/.env, never in browser code.</p>
           <div className="admin-role-grid">
-            {[["OTP / SMS","Africa's Talking adapter; sandbox credentials required"],["Email","SMTP delivery configuration required"],["WhatsApp","Meta Cloud API template and opt-in required"],["In-app","Notification records and user inbox API available"],["AI Copilot","Role-aware fixed-guidance preview; AI provider not connected"]].map(([name,detail])=><div className="admin-role-card" key={name}><b>{name}</b><span>{detail}</span></div>)}
+            {[["OTP / SMS","HashSMS adapter integrated; API connection verified; live delivery requires wallet funding and an end-to-end send test."],["Email","SMTP delivery configuration required"],["WhatsApp","Real inbound messages verified, stored and linked to user accounts; outbound business-initiated messaging remains restricted by Meta account and verification requirements."],["In-app","Notification records and user inbox API available"],["AI Copilot","Role-aware fixed-guidance preview; AI provider not connected"]].map(([name,detail])=><div className="admin-role-card" key={name}><b>{name}</b><span>{detail}</span></div>)}
           </div>
         </div>
       )}

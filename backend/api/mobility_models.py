@@ -159,7 +159,72 @@ class NotificationMessage(models.Model):
 
     created_at = models.DateTimeField(auto_now_add=True)
 
+class WhatsAppInboundMessage(models.Model):
+    MESSAGE_TYPES = [
+        ("TEXT", "Text"),
+        ("IMAGE", "Image"),
+        ("VIDEO", "Video"),
+        ("AUDIO", "Audio"),
+        ("DOCUMENT", "Document"),
+        ("LOCATION", "Location"),
+        ("CONTACTS", "Contacts"),
+        ("INTERACTIVE", "Interactive"),
+        ("OTHER", "Other"),
+    ]
 
+    provider_message_id = models.CharField(
+        max_length=255,
+        unique=True,
+    )
+
+    sender_wa_id = models.CharField(
+        max_length=32,
+        db_index=True,
+    )
+
+    sender_name = models.CharField(
+        max_length=255,
+        blank=True,
+    )
+
+    phone_number_id = models.CharField(
+        max_length=64,
+        blank=True,
+    )
+
+    message_type = models.CharField(
+        max_length=32,
+        choices=MESSAGE_TYPES,
+        default="OTHER",
+    )
+
+    text_body = models.TextField(blank=True)
+
+    media_id = models.CharField(
+        max_length=255,
+        blank=True,
+    )
+
+    provider_timestamp = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="whatsapp_inbound_messages",
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.sender_wa_id} - {self.message_type}"
 
 class SupportTicket(models.Model):
     CATEGORIES = [("ACCOUNT", "Account"), ("PAYMENT", "Payment"), ("RIDE", "Ride or delivery"), ("STATION", "Station"), ("SAFETY", "Safety or emergency"), ("TECHNICAL", "Technical")]
