@@ -16,7 +16,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.throttling import UserRateThrottle
 from .mobility_models import (MobilityStation, DriverProfile, MobilityBooking, DriverLocationPing,
-                                 OTPChallenge, WhatsAppInboundMessage, NotificationMessage, SupportTicket, WalletTransaction, MpesaPayment, TripRating)
+    OTPChallenge, WhatsAppInboundMessage, NotificationMessage, SupportTicket, WalletTransaction, MpesaPayment, TripRating)
 
 
 

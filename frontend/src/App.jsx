@@ -4017,7 +4017,7 @@ function AdminControlCentre() {
           <h3>Communication centre</h3>
           <p>Manage communication providers, consent, templates and delivery records. Configure secrets in backend/.env, never in browser code.</p>
           <div className="admin-role-grid">
-              {[["OTP / SMS","HashSMS adapter integrated; API connection verified; live delivery requires wallet funding and an end-to-end send test."],["Email","SMTP delivery configuration required"],["WhatsApp","Real inbound messages verified, stored and linked to user accounts; outbound business-initiated messaging remains restricted by Meta account and verification requirements."],["In-app","Notification records and user inbox API available"],["AI Copilot","Role-aware fixed-guidance preview; AI provider not connected"]].map(([name,detail])=><div className="admin-role-card" key={name}><b>{name}</b><span>{detail}</span></div>)}
+            {[["OTP / SMS","HashSMS adapter integrated; API connection verified; live delivery requires wallet funding and an end-to-end send test."],["Email","SMTP delivery configuration required"],["WhatsApp","Real inbound messages verified, stored and linked to user accounts; outbound business-initiated messaging remains restricted by Meta account and verification requirements."],["In-app","Notification records and user inbox API available"],["AI Copilot","Role-aware fixed-guidance preview; AI provider not connected"]].map(([name,detail])=><div className="admin-role-card" key={name}><b>{name}</b><span>{detail}</span></div>)}
           </div>
         </div>
       )}
